@@ -1,0 +1,398 @@
+import { registerNetwork } from './network.js'
+import { configureResponses, readResponse } from './responses.js'
+import { saveSnapshot, listSnapshots, getSnapshot, deleteSnapshot, expireSnapshots } from './snapshots.js'
+import { restoreTrails, rememberStep, trailAt, forgetTrails, expireTrails } from './trails.js'
+
+const tabPrefix = 'tab:'
+const eventLimit = 100
+const scriptFiles = [
+  { id: 'xray-bridge', world: 'ISOLATED', js: ['trail-content.js', 'errors-bridge.js'] },
+  { id: 'xray-main', world: 'MAIN', js: ['responses-main.js', 'errors-main.js'] }
+]
+
+let sites, controls, enabledAt, trailSites
+const ready = Promise.all([
+  chrome.storage.local.get({ sites: {}, trailSites: {} }),
+  chrome.storage.session.get({ controls: {}, enabledAt: {} }),
+  restoreTrails()
+]).then(([local, session]) => {
+  sites = local.sites
+  trailSites = local.trailSites
+  controls = session.controls
+  enabledAt = session.enabledAt
+})
+// Sequence read–modify–write operations so simultaneous failures keep both records.
+let lastWrite = ready
+function serialize(task) {
+  const result = lastWrite.then(task)
+  lastWrite = result.catch(error => console.warn('Browser X-Ray:', error.message))
+  return result
+}
+
+function siteOf(address) {
+  try {
+    const url = new URL(address)
+    if (!['https:', 'http:'].includes(url.protocol)) return null
+    if (url.hostname === 'chromewebstore.google.com' ||
+        (url.hostname === 'chrome.google.com' && url.pathname.startsWith('/webstore')) ||
+        (url.hostname === 'microsoftedge.microsoft.com' && url.pathname.startsWith('/addons'))) return null
+    return url.origin
+  } catch {
+    return null
+  }
+}
+
+function pageContext(address) {
+  const url = new URL(address)
+  // Keep hash-router paths while dropping query strings and document anchors.
+  const route = /^#!?\/[^?#]*/.exec(url.hash)?.[0] ?? ''
+  return { page: (url.pathname + route).slice(0, 2048) }
+}
+
+function hostPattern(origin) {
+  const { protocol, hostname } = new URL(origin)
+  return protocol + '//' + hostname + '/*'
+}
+
+function scriptPattern(origin) {
+  const { protocol, hostname, port } = new URL(origin)
+  return protocol + '//' + hostname + ':' + (port || (protocol === 'https:' ? '443' : '80')) + '/*'
+}
+
+function tracing(tabId, origin) {
+  return !!(sites[origin] && trailSites[origin] && !controls[tabId]?.[origin]?.paused)
+}
+
+async function visit(tabId, address) {
+  const origin = siteOf(address)
+  if (!tracing(tabId, origin)) return forgetTrails(tabId)
+  await rememberStep(tabId, origin, pageContext(address).page)
+}
+
+async function setTrail(origin, enabled) {
+  if (Boolean(trailSites[origin]) === enabled) return
+  const next = { ...trailSites }
+  if (enabled) next[origin] = Date.now()
+  else delete next[origin]
+  await chrome.storage.local.set({ trailSites: next })
+  trailSites = next
+  if (!enabled) await forgetTrails(null, origin)
+  const tabs = await chrome.tabs.query({ url: hostPattern(origin) })
+  for (const tab of tabs) {
+    if (siteOf(tab.url) !== origin) continue
+    if (enabled) await visit(tab.id, tab.url)
+    await refreshResponses(tab.id)
+  }
+}
+
+async function appendEvent(tabId, event, origin) {
+  await serialize(async () => {
+    if (!Object.hasOwn(sites, origin)) return
+    const control = controls[tabId]?.[origin]
+    const since = control?.cleared?.[event.page] ?? control?.since ?? enabledAt[origin] ?? 0
+    if (control?.paused || (event.startedAt ?? event.timestamp) < since) return
+    // Chrome can deliver a final cancellation after the tab's removal event.
+    if (!await chrome.tabs.get(tabId).catch(() => null)) return
+    const key = tabPrefix + tabId
+    const previous = (await chrome.storage.session.get(key))[key] ?? []
+    const { trail: pinned, ...record } = event
+    const at = event.kind === 'error' ? event.timestamp : event.startedAt
+    const failed = event.kind === 'error' || (event.networkError
+      ? event.networkError !== 'net::ERR_ABORTED' : event.status >= 400)
+    if (failed && tracing(tabId, origin) && at >= trailSites[origin]) {
+      // The click and webRequest notifications arrive over different channels.
+      // Include any late-delivered click at or before the original start.
+      const steps = trailAt(tabId, origin, at, pinned)
+      if (steps.length) record.trail = steps
+    }
+    const events = [{ ...record, origin, id: crypto.randomUUID() }, ...previous]
+    events.sort((a, b) => b.timestamp - a.timestamp)
+    await chrome.storage.session.set({ [key]: events.slice(0, eventLimit) })
+  })
+}
+
+registerNetwork({
+  appendEvent,
+  async isEnabled(origin) {
+    await ready
+    return Object.hasOwn(sites, origin)
+  },
+  async getRequestContext(details, origin) {
+    if (controls[details.tabId]?.[origin]?.paused) return null
+    const address = details.type === 'main_frame' ? details.url : (await chrome.tabs.get(details.tabId)).url
+    if (siteOf(address) !== origin) return null
+    const context = pageContext(address)
+    if (tracing(details.tabId, origin)) {
+      await lastWrite
+      const steps = trailAt(details.tabId, origin, Math.floor(details.timeStamp))
+      if (steps.length) context.trail = steps
+    }
+    return context
+  },
+  getResponse(details, origin, startedAt) {
+    if (!controls[details.tabId]?.[origin]?.paused) return readResponse(details, startedAt)
+  }
+})
+
+function refreshResponses(tabId) {
+  return chrome.tabs.sendMessage(tabId, { type: 'refresh-responses' }, { frameId: 0 }).catch(() => {})
+}
+
+async function syncScripts(settings) {
+  const matches = Object.keys(settings).map(scriptPattern)
+  const ids = scriptFiles.map(script => script.id)
+  const registered = await chrome.scripting.getRegisteredContentScripts({ ids })
+  if (!matches.length) {
+    if (registered.length) await chrome.scripting.unregisterContentScripts({ ids: registered.map(s => s.id) })
+    return
+  }
+  const scripts = scriptFiles.map(script => ({ ...script, matches, runAt: 'document_start' }))
+  const exists = script => registered.some(other => other.id === script.id)
+  const update = scripts.filter(exists)
+  const add = scripts.filter(script => !exists(script))
+  if (update.length) await chrome.scripting.updateContentScripts(update)
+  if (add.length) await chrome.scripting.registerContentScripts(add)
+}
+
+async function applySettings(next) {
+  await syncScripts(next)
+  try {
+    await chrome.storage.local.set({ sites: next })
+  } catch (error) {
+    await syncScripts(sites)
+    throw error
+  }
+  sites = next
+}
+
+async function activateOpenPages(origin, enabled) {
+  const tabs = await chrome.tabs.query({ url: hostPattern(origin) })
+  await Promise.allSettled(tabs.filter(tab => siteOf(tab.url) === origin).map(async tab => {
+    if (!enabled) {
+      await chrome.tabs.sendMessage(tab.id, { type: 'stop-capture' }, { frameId: 0 })
+      return
+    }
+    for (const script of scriptFiles) {
+      await chrome.scripting.executeScript({
+        target: { tabId: tab.id }, world: script.world, files: script.js, injectImmediately: true
+      })
+    }
+    await refreshResponses(tab.id)
+  }))
+}
+
+async function clearSiteEvents(origins) {
+  const entries = Object.entries(await chrome.storage.session.get(null))
+  for (const [key, events] of entries) {
+    if (!key.startsWith(tabPrefix)) continue
+    const remaining = events.filter(event => !origins.includes(event.origin))
+    if (remaining.length === events.length) continue
+    if (remaining.length) await chrome.storage.session.set({ [key]: remaining })
+    else await chrome.storage.session.remove(key)
+  }
+  for (const origin of origins) {
+    delete enabledAt[origin]
+    delete trailSites[origin]
+    await forgetTrails(null, origin)
+    for (const settings of Object.values(controls)) delete settings[origin]
+  }
+  await chrome.storage.local.set({ trailSites })
+  await chrome.storage.session.set({ controls, enabledAt })
+}
+
+async function setSite(origin, enabled) {
+  if (Object.hasOwn(sites, origin) === enabled) return
+  const next = { ...sites }
+  if (enabled) {
+    next[origin] = true
+    enabledAt[origin] = Date.now()
+    await chrome.storage.session.set({ enabledAt })
+  } else delete next[origin]
+  await applySettings(next)
+  await activateOpenPages(origin, enabled)
+  if (!enabled) await clearSiteEvents([origin])
+}
+
+async function requireGrant(origin) {
+  if (!await chrome.permissions.contains({ origins: [hostPattern(origin)] })) {
+    throw new Error('请在浏览器的扩展设置中允许 Browser X-Ray 访问此网站。')
+  }
+}
+
+async function updateControls(tabId, origin, control, changes = {}) {
+  const updated = { ...controls, [tabId]: { ...controls[tabId], [origin]: control } }
+  await chrome.storage.session.set({ controls: updated, ...changes })
+  controls = updated
+}
+
+async function panelMessage(message) {
+  if (message.type === 'list-snapshots') return { ok: true, snapshots: await listSnapshots() }
+  if (message.type === 'get-snapshot') return { ok: true, snapshot: await getSnapshot(message.id) }
+  if (message.type === 'delete-snapshot') {
+    await deleteSnapshot(message.id)
+    return { ok: true }
+  }
+  const tab = await chrome.tabs.get(message.tabId)
+  const origin = siteOf(tab.url)
+  const enabled = Object.hasOwn(sites, origin)
+  const control = controls[tab.id]?.[origin] ?? {}
+  const key = tabPrefix + tab.id
+  if (message.type === 'panel-state') {
+    const events = enabled ? (await chrome.storage.session.get(key))[key] ?? [] : []
+    return {
+      ok: true, origin, enabled, paused: Boolean(control.paused), trailEnabled: !!trailSites[origin],
+      ...(origin && pageContext(tab.url)),
+      events: events.filter(e => e.origin === origin)
+    }
+  }
+  if (!origin || origin !== message.origin) throw new Error('页面已切换，请在当前页面重试。')
+  if (message.type === 'set-site' && typeof message.enabled === 'boolean') {
+    if (message.enabled) await requireGrant(origin)
+    await setSite(origin, message.enabled)
+    if (message.enabled && message.trailEnabled === true) await setTrail(origin, true)
+  } else if (!enabled) {
+    throw new Error('请先启用当前站点的采集。')
+  } else if (message.type === 'set-trail' && typeof message.enabled === 'boolean') {
+    await setTrail(origin, message.enabled)
+  } else if (message.type === 'set-paused' && typeof message.paused === 'boolean') {
+    if (Boolean(control.paused) !== message.paused) {
+      await updateControls(tab.id, origin, { paused: message.paused, since: Date.now() })
+      await visit(tab.id, tab.url)
+      await refreshResponses(tab.id)
+    }
+  } else if (message.type === 'clear-events' || message.type === 'save-snapshot') {
+    const page = message.page
+    if (page !== null && typeof page !== 'string') throw new Error('请选择页面范围。')
+    const matches = event => event.origin === origin && (page === null || page === event.page)
+    if (message.type === 'save-snapshot') {
+      // Only panel.html can submit a selection. It may include records that
+      // have since aged out of this tab's 100-event session buffer.
+      const events = message.events
+      if (!Array.isArray(events) || events.length > eventLimit || !events.every(matches)) {
+        throw new Error('保存范围已失效，请重新选择记录。')
+      }
+      const id = await saveSnapshot({
+        origin, page, note: message.note ?? '', events,
+        includeResponses: message.includeResponses === true, includeTrail: message.includeTrail === true
+      })
+      return { ok: true, id }
+    }
+    const { eventIds, openedAt } = message
+    if (!Array.isArray(eventIds) || !eventIds.length || eventIds.length > eventLimit ||
+        !Number.isFinite(openedAt) || openedAt > Date.now()) {
+      throw new Error('清空范围已失效，请重新选择记录。')
+    }
+    const ids = new Set(eventIds)
+    const events = (await chrome.storage.session.get(key))[key] ?? []
+    const remaining = events.filter(event => !matches(event) || !ids.has(event.id))
+    // Keep requests started while the confirmation was open, including
+    // requests that finish only after the user confirms.
+    const cleared = page === null
+      ? { paused: control.paused, since: openedAt }
+      : { ...control, cleared: { ...control.cleared, [page]: openedAt } }
+    await updateControls(tab.id, origin, cleared, { [key]: remaining })
+    if (page === null || page === pageContext(tab.url).page) await forgetTrails(tab.id, origin, openedAt)
+    return { ok: true, count: events.length - remaining.length }
+  } else {
+    throw new Error('无效的采集操作。')
+  }
+  return { ok: true }
+}
+
+chrome.runtime.onMessage.addListener((message, sender, respond) => {
+  let result
+  if (message?.type === 'init-responses' && sender.tab && sender.frameId === 0 && sender.documentId) {
+    result = ready.then(async () => {
+      const origin = siteOf(sender.url)
+      const enabled = origin && Object.hasOwn(sites, origin) && !controls[sender.tab.id]?.[origin]?.paused
+      await configureResponses(sender.tab.id, sender.documentId, Boolean(enabled))
+      return { ok: true, trailEnabled: tracing(sender.tab.id, origin) }
+    })
+  } else if (message?.type === 'trail-step' && sender.tab && sender.frameId === 0) {
+    const origin = siteOf(sender.url)
+    const { action, label, timestamp } = message
+    if (!origin || !['click', 'change', 'input', 'tab'].includes(action) ||
+        typeof label !== 'string' || !label || label.length > 40 ||
+        !Number.isFinite(timestamp) || timestamp > Date.now() || timestamp < Date.now() - 60000) return
+    result = serialize(async () => {
+      const tabId = sender.tab.id
+      if (!tracing(tabId, origin) || timestamp < trailSites[origin]) return
+      if (siteOf(sender.tab.url) !== origin) return
+      await rememberStep(tabId, origin, null, { timestamp, action, label })
+      return { ok: true }
+    })
+  } else if (message?.type === 'page-error' && sender.tab && sender.frameId === 0) {
+    const origin = siteOf(sender.url)
+    const e = message.event
+    if (!origin || !['error', 'unhandledrejection'].includes(e?.errorType) || !Number.isFinite(e.timestamp) ||
+        typeof e.message !== 'string' || typeof e.stack !== 'string') return
+    const tagged = ['异常对象 traceId', '异常对象 trace_id'].includes(e.traceSource) &&
+      typeof e.traceId === 'string' && /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(e.traceId)
+    result = appendEvent(sender.tab.id, {
+      ...pageContext(siteOf(message.pageUrl) === origin ? message.pageUrl : sender.url),
+      kind: 'error', timestamp: e.timestamp, errorType: e.errorType,
+      message: e.message.slice(0, 1000), stack: e.stack.slice(0, 8000),
+      ...(tagged && { traceId: e.traceId, traceSource: e.traceSource })
+    }, origin).then(() => ({ ok: true }))
+  } else if (sender.url === chrome.runtime.getURL('panel.html')) {
+    result = serialize(() => panelMessage(message))
+  } else {
+    return
+  }
+  result.then(respond, error => respond({ ok: false, error: error.message }))
+  return true
+})
+
+chrome.tabs.onUpdated.addListener((tabId, change) => {
+  if (change.url) void serialize(() => visit(tabId, change.url))
+})
+
+chrome.tabs.onRemoved.addListener(tabId => {
+  void serialize(async () => {
+    await forgetTrails(tabId)
+    await chrome.storage.session.remove(tabPrefix + tabId)
+    if (controls[tabId]) {
+      delete controls[tabId]
+      await chrome.storage.session.set({ controls })
+    }
+  })
+})
+
+// Host grants can also change through the browser's extension settings.
+async function reconcilePermissions() {
+  const next = {}
+  // Older releases stored a list of manually authorized APIs under each site.
+  // Retain the enabled sites and discard those obsolete lists on upgrade.
+  for (const origin of Object.keys(sites)) {
+    if (await chrome.permissions.contains({ origins: [hostPattern(origin)] })) next[origin] = true
+  }
+  const removed = Object.keys(sites).filter(site => !Object.hasOwn(next, site))
+  if (JSON.stringify(sites) !== JSON.stringify(next)) {
+    await applySettings(next)
+  } else await syncScripts(sites)
+  if (removed.length) {
+    await clearSiteEvents(removed)
+    for (const site of removed) await activateOpenPages(site, false)
+  }
+}
+
+function configure(installed = false) {
+  void chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: true })
+  void serialize(async () => {
+    await reconcilePermissions()
+    if (installed) {
+      // Remove the destination setting stored by version 0.2.
+      await chrome.storage.local.remove('apmTargets')
+      for (const origin of Object.keys(sites)) await activateOpenPages(origin, true)
+    }
+  })
+  void chrome.alarms.create('expire-snapshots', { periodInMinutes: 60 })
+  void serialize(expireSnapshots)
+}
+chrome.alarms.onAlarm.addListener(alarm => {
+  if (alarm.name === 'expire-snapshots') void serialize(expireSnapshots)
+  if (alarm.name === 'expire-trails') void serialize(expireTrails)
+})
+chrome.runtime.onInstalled.addListener(() => configure(true))
+chrome.runtime.onStartup.addListener(() => configure())
+chrome.permissions.onRemoved.addListener(() => { void serialize(reconcilePermissions) })
