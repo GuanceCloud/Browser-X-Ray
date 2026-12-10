@@ -17,6 +17,8 @@ For browser-specific instructions, see the [Chrome installation guide](https://d
 
 **Save any records you need before updating.** Extract the new release into the original installation folder, then click **Reload** on the Browser X-Ray card in the extensions manager. Reloading clears live records. Saved snapshots keep their original expiration dates.
 
+If you can't enable request history after an update, see [Troubleshoot “Invalid capture action”](#invalid-capture-action).
+
 ## Choose a language
 
 Click the globe at the top of the panel. **Browser default** (跟随浏览器) uses Simplified Chinese when the browser's interface language is Chinese and English otherwise. Choose **简体中文** or **English** to switch immediately without refreshing the page. Your choice is saved locally for all sites. Select **Browser default** to follow the browser again.
@@ -46,6 +48,14 @@ Suppose the order total looks wrong, but the API returned HTTP 200. Here's how t
 3. **Work back from an error.** In **Records**, expand a failed request or JavaScript error and click **Previous 60s** to see requests recorded in the preceding **60 seconds**. From **Request history**, save a single request or the filtered results. Select request bodies, response bodies, recent actions, and URL query parameters separately when saving. All four are excluded by default.
 
 Changing the query parameter setting affects only new requests. Turning off request history for a site clears its request history across all tabs. Records and saved snapshots remain available.
+
+### Invalid capture action
+
+If you see this message after clicking **Enable request history for this site**, the side panel may have updated while the extension is still running an older version in the background. Refreshing the web page won't update the extension.
+
+1. **Save any records you need first.** Reloading the extension clears live records and request history across all tabs. Saved snapshots are unaffected.
+2. Open `chrome://extensions` in Chrome or `edge://extensions` in Edge. Find **Browser X-Ray** and click **Reload** (↻). If you don't see the button, turn on **Developer mode**.
+3. Return to the site, reopen the side panel, and select **Request history** → **Enable request history for this site**. The panel should say “Request history enabled for this site.” Repeat an action that sends a request and check that the new request appears in the list.
 
 ## Read the side panel
 
