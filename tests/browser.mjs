@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { once } from 'node:events'
+import { readFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { resolve } from 'node:path'
 import test from 'node:test'
@@ -29,12 +30,17 @@ const fixture = `<!doctype html><meta charset="utf-8">
   }
 </script>`
 
+const reportBody = 'Synthetic response\n````\n![Body](https://example.invalid/body)\n````\nEnd'
+
 function serve(req, res) {
   res.setHeader('Cache-Control', 'no-store')
   if (req.url === '/favicon.ico') return res.writeHead(204).end()
   if (req.url === '/orders') return res.writeHead(200, { 'Content-Type': 'text/html' }).end(fixture)
   const trace = req.headers['x-task'] || req.url.slice(1)
   res.setHeader('X-Trace-Id', trace)
+  if (trace === 'slow-success') {
+    return setTimeout(() => res.writeHead(200).end('ok'), 1150)
+  }
   if (trace === 'pending') {
     res.writeHead(200, { 'Content-Type': 'text/event-stream' })
     return res.write(': ready\n\n') // Keep the body open until the test cancels it.
@@ -42,6 +48,10 @@ function serve(req, res) {
   if (trace === 'xml') {
     res.writeHead(500, { 'Content-Type': 'application/xml' })
     return res.end('<error><token>SYNTH_XML</token><password>SYNTH_PASS</password></error>')
+  }
+  if (trace === 'report-body') {
+    res.writeHead(500, { 'Content-Type': 'text/plain' })
+    return res.end(reportBody)
   }
   res.writeHead(500, { 'Content-Type': 'application/json' })
   const body = JSON.stringify({ message: trace + ' [已隐藏]', token: 'SYNTH_TOKEN' })
@@ -220,6 +230,176 @@ test('Browser X-Ray in an isolated browser profile', async t => {
     const names = panel.locator('.open-snapshot strong')
     await names.first().waitFor()
     assert.deepEqual((await names.allTextContents()).sort(), ['Snapshot A', 'Snapshot B'])
+  })
+
+  await t.test('UX enhancements: badge, search, stack copy, no-response hint, settings and snapshot editing', async () => {
+    // Switch back to live view from history
+    await panel.locator('#history-toggle').click()
+    await panel.locator('#live').waitFor({ state: 'visible' })
+    await panel.locator('#page-filter').selectOption('')
+
+    // Badge shows problem count (> 0) for active tab
+    const badgeText = await panel.evaluate(id => chrome.action.getBadgeText({ tabId: id }), tabId)
+    assert.match(badgeText, /^\d+$/)
+
+    // Page filter options include record counts
+    const allPagesOption = await panel.locator('#page-filter option[value=""]').textContent()
+    assert.match(allPagesOption, /\(\d+\)/)
+
+    // XML event (no body) renders flat hint instead of collapsible details.response
+    const xmlEvent = await record('xml')
+    const xmlCard = panel.locator('.event[data-id="' + xmlEvent.id + '"]')
+    assert.equal(await xmlCard.locator('details.response').count(), 0)
+    assert.equal(await xmlCard.locator('.no-response').count(), 1)
+
+    // Error card stack has a copy button
+    const errCard = panel.locator('.event[data-id="' + error.id + '"]')
+    assert.equal(await errCard.locator('.stack .body-preview .copy').count(), 1)
+
+    // Keyword search narrows results and clears back
+    await panel.locator('#keyword-filter').fill('saveOrder')
+    assert.equal(await panel.locator('.event').count(), 1)
+    await panel.locator('#clear-keyword').click()
+    assert.ok((await panel.locator('.event').count()) > 1)
+
+    // Trail badge and slow threshold & enabled sites in settings
+    assert.equal(await panel.locator('#trail-badge').getAttribute('aria-pressed'), 'true')
+    await panel.locator('#settings-toggle').click()
+    await panel.locator('#slow-threshold').selectOption('5000')
+    assert.equal((await send('panel-state')).slowThresholdMs, 5000)
+    await panel.locator('#slow-threshold').selectOption('3000')
+    await panel.locator('#enabled-sites-group summary').click()
+    assert.match(await panel.locator('#enabled-sites-list').textContent(), new RegExp(new URL(origin).host))
+    await panel.locator('#settings-toggle').click()
+
+    // Dismissing storage warning clears it
+    await panel.evaluate(() => chrome.storage.session.set({ storageWarning: true }))
+    await panel.locator('#storage-warning').waitFor({ state: 'visible' })
+    await panel.locator('#dismiss-warning').click()
+    await panel.locator('#storage-warning').waitFor({ state: 'hidden' })
+
+    // Saved snapshot list shows breakdown & expiry; editing note & copying full report work
+    await panel.locator('#history-toggle').click()
+    const firstSaved = panel.locator('.saved-item').first()
+    await firstSaved.waitFor({ state: 'visible' })
+    assert.equal(await firstSaved.locator('.expiry').count(), 1)
+    assert.equal(await firstSaved.locator('.delete-saved').count(), 1)
+    await firstSaved.locator('.open-snapshot').click()
+    await panel.locator('#snapshot').waitFor({ state: 'visible' })
+    await panel.locator('#edit-snapshot-note').click()
+    await panel.locator('#note-edit-input').fill('Updated Note')
+    await panel.locator('#save-note-edit').click()
+    await panel.locator('#snapshot-title').waitFor()
+    assert.equal(await panel.locator('#snapshot-title').textContent(), 'Updated Note')
+    await panel.locator('#copy-report').click()
+    const copiedReport = await panel.evaluate(() => window.copied)
+    assert.match(copiedReport, /# Updated Note/)
+    assert.match(copiedReport, /saveOrder/)
+    await panel.locator('#history-toggle').click()
+  })
+
+  await t.test('Markdown reports respect filters, escape page text and require opt-in for live bodies and actions', async () => {
+    await site.locator('#echo').click()
+    await site.evaluate(() => fetch('/report-body').then(r => r.text()))
+    const request = await record('report-body')
+    assert.equal(request.responseBody, reportBody)
+    assert.ok(request.trail?.length)
+    await site.evaluate(() => setTimeout(() => {
+      throw Object.assign(new Error('ReportError ![Heading](https://example.invalid/error)'), { traceId: 'report-js' })
+    }, 0))
+    const exception = await record('report-js')
+    await panel.locator('.event[data-id="' + request.id + '"]').waitFor()
+    const search = panel.locator('#keyword-filter')
+    await search.fill('report-body')
+
+    async function exportLive(include) {
+      await panel.locator('#export-live').click()
+      await panel.locator('#action-dialog').waitFor()
+      for (const selector of ['#include-responses', '#include-trail']) {
+        const checkbox = panel.locator(selector)
+        assert.equal(await checkbox.isChecked(), false)
+        if (include) await checkbox.check()
+      }
+      const [download] = await Promise.all([
+        panel.waitForEvent('download'), panel.locator('#confirm-action').click()
+      ])
+      return readFile(await download.path(), 'utf8')
+    }
+    const summary = await exportLive(false)
+    assert.match(summary, /report-body/)
+    assert.doesNotMatch(summary, /Synthetic response|操作轨迹|Recent actions|ReportError|saveOrder/)
+    const detailed = await exportLive(true)
+    assert.match(detailed, /操作轨迹|Recent actions/)
+    const fence = detailed.match(/^(`{5,})\nSynthetic response/m)?.[1]
+    assert.ok(fence && detailed.includes(fence + '\n' + reportBody + '\n' + fence))
+    assert.doesNotMatch(detailed, /ReportError|saveOrder/)
+    await search.fill('')
+
+    await send('save-snapshot', {
+      page: null, note: 'Audit <img> ![Note](https://example.invalid/note)',
+      events: [request, exception], includeResponses: true
+    })
+    await panel.locator('#history-toggle').click()
+    await panel.locator('.open-snapshot').filter({ hasText: 'Audit' }).click()
+    await search.fill('report-js')
+    await panel.locator('#copy-report').click()
+    const copied = await panel.evaluate(() => window.copied)
+    const title = copied.split('\n')[0]
+    const headings = copied.split('\n').filter(line => line.startsWith('## '))
+    assert.equal(headings.length, 1)
+    assert.ok(headings[0].includes('ReportError \\!\\[Heading\\]'))
+    assert.ok(title.includes('Audit \\<img\\> \\!\\[Note\\]'))
+    assert.doesNotMatch(copied, /Synthetic response|report-body/)
+    await search.fill('no-results-at-all')
+    assert.ok(await panel.locator('#copy-report').isDisabled())
+    assert.ok(await panel.locator('#export-snapshot').isDisabled())
+    await panel.locator('#history-toggle').click()
+  })
+
+  await t.test('a threshold change preserves previously captured slow requests and snapshot labels', async () => {
+    await send('set-slow-threshold', { thresholdMs: 1000 })
+    await site.evaluate(() => fetch('/slow-success').then(r => r.text()))
+    const item = await record('slow-success')
+    assert.equal(item.status, 200)
+    assert.equal(item.slowThresholdMs, 1000)
+    const { id } = await send('save-snapshot', { page: null, note: 'Slow success', events: [item] })
+    await send('set-slow-threshold', { thresholdMs: 5000 })
+    const { snapshots } = await send('list-snapshots')
+    assert.deepEqual(snapshots.find(s => s.id === id).breakdown, { slow: 1, failure: 0, error: 0, cancelled: 0 })
+    const card = panel.locator('.event[data-id="' + item.id + '"]')
+    await panel.waitForFunction(() => document.querySelector('#slow-threshold').value === '5000')
+    await card.locator('.event-type.slow').waitFor()
+    await panel.locator('#history-toggle').click()
+    await panel.locator('.open-snapshot').filter({ hasText: 'Slow success' }).click()
+    await panel.locator('#snapshot').waitFor()
+    await card.locator('.event-type.slow').waitFor()
+    assert.equal(await card.locator('.record.failure').count(), 0)
+    await panel.locator('#history-toggle').click()
+    await send('set-slow-threshold', { thresholdMs: 3000 })
+  })
+
+  await t.test('a late note edit cannot rename the next open snapshot', async () => {
+    await panel.locator('#history-toggle').click()
+    await panel.locator('.open-snapshot').filter({ hasText: 'Slow success' }).click()
+    await panel.locator('#edit-snapshot-note').click()
+    await panel.locator('#note-edit-input').fill('Slowest request')
+    await panel.evaluate(() => {
+      const send = chrome.runtime.sendMessage.bind(chrome.runtime)
+      chrome.runtime.sendMessage = message => {
+        const result = send(message)
+        if (message.type !== 'update-snapshot-note') return result
+        chrome.runtime.sendMessage = send
+        return new Promise(resolve => { window.releaseNote = () => resolve(result) })
+      }
+    })
+    await panel.locator('#save-note-edit').click()
+    await panel.locator('#back-to-history').click()
+    await panel.locator('.open-snapshot').filter({ hasText: 'Updated Note' }).click()
+    await panel.locator('#snapshot').waitFor()
+    await panel.evaluate(() => window.releaseNote())
+    await panel.waitForFunction(() => !document.querySelector('#save-note-edit').disabled)
+    assert.equal(await panel.locator('#snapshot-title').textContent(), 'Updated Note')
+    await panel.locator('#history-toggle').click()
   })
 
   await t.test('turning off trails and capture clears persisted in-flight data immediately', async t => {

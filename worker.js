@@ -1,7 +1,7 @@
 import { saveEvents } from './session.js'
-import { registerNetwork } from './network.js'
+import { registerNetwork, isSlowRequest, SLOW_REQUEST_MS, SLOW_THRESHOLDS } from './network.js'
 import { configureResponses, readResponse, requestPage, redactText } from './responses.js'
-import { saveSnapshot, listSnapshots, getSnapshot, deleteSnapshot, expireSnapshots } from './snapshots.js'
+import { saveSnapshot, listSnapshots, getSnapshot, deleteSnapshot, expireSnapshots, updateSnapshotNote } from './snapshots.js'
 import { restoreTrails, rememberStep, trailAt, forgetTrails, expireTrails } from './trails.js'
 
 const tabPrefix = 'tab:'
@@ -12,14 +12,16 @@ const scriptFiles = [
 ]
 
 let sites, controls, enabledAt, trailSites
+let slowThresholdMs = SLOW_REQUEST_MS
 let writeFailed = false
 const ready = Promise.all([
-  chrome.storage.local.get({ sites: {}, trailSites: {} }),
+  chrome.storage.local.get({ sites: {}, trailSites: {}, slowThresholdMs: SLOW_REQUEST_MS }),
   chrome.storage.session.get({ controls: {}, enabledAt: {} }),
   restoreTrails()
 ]).then(([local, session]) => {
   sites = local.sites
   trailSites = local.trailSites
+  slowThresholdMs = SLOW_THRESHOLDS.includes(local.slowThresholdMs) ? local.slowThresholdMs : SLOW_REQUEST_MS
   controls = session.controls
   enabledAt = session.enabledAt
 })
@@ -63,6 +65,58 @@ function scriptPattern(origin) {
 
 function tracing(tabId, origin) {
   return !!(sites[origin] && trailSites[origin] && !controls[tabId]?.[origin]?.paused)
+}
+
+async function updateTabBadge(tabId, knownUrl) {
+  if (tabId == null || tabId < 0) return
+  let url = knownUrl
+  if (url === undefined) {
+    const tab = await chrome.tabs.get(tabId).catch(() => null)
+    if (!tab) return
+    url = tab.url
+  }
+  const origin = siteOf(url)
+  if (!origin || !Object.hasOwn(sites, origin)) {
+    await chrome.action.setBadgeText({ tabId, text: '' }).catch(() => {})
+    return
+  }
+  if (controls[tabId]?.[origin]?.paused) {
+    await Promise.all([
+      chrome.action.setBadgeText({ tabId, text: '||' }).catch(() => {}),
+      chrome.action.setBadgeBackgroundColor({ tabId, color: '#a35a00' }).catch(() => {}),
+      chrome.action.setBadgeTextColor?.({ tabId, color: '#ffffff' }).catch(() => {})
+    ])
+    return
+  }
+  const key = tabPrefix + tabId
+  const events = ((await chrome.storage.session.get(key))[key] ?? []).filter(e => e.origin === origin)
+  let problems = 0
+  let slows = 0
+  for (const event of events) {
+    const isCancelled = event.networkError === 'net::ERR_ABORTED'
+    if (isCancelled) continue
+    if (event.kind === 'error' || event.status >= 400 || !!event.networkError) problems++
+    else if (isSlowRequest(event)) slows++
+  }
+  const text = problems > 0 ? (problems > 99 ? '99+' : String(problems))
+    : slows > 0 ? (slows > 99 ? '99+' : String(slows))
+    : '•'
+  const color = problems > 0 ? '#c71637' : slows > 0 ? '#a35a00' : '#078745'
+  await Promise.all([
+    chrome.action.setBadgeText({ tabId, text }).catch(() => {}),
+    chrome.action.setBadgeBackgroundColor({ tabId, color }).catch(() => {}),
+    chrome.action.setBadgeTextColor?.({ tabId, color: '#ffffff' }).catch(() => {})
+  ])
+}
+
+async function updateOriginBadges(origin) {
+  const tabs = await chrome.tabs.query({ url: hostPattern(origin) }).catch(() => [])
+  await Promise.allSettled(tabs.filter(tab => siteOf(tab.url) === origin).map(tab => updateTabBadge(tab.id, tab.url)))
+}
+
+async function updateAllBadges() {
+  const tabs = await chrome.tabs.query({}).catch(() => [])
+  await Promise.allSettled(tabs.map(tab => updateTabBadge(tab.id, tab.url)))
 }
 
 async function visit(tabId, address) {
@@ -116,6 +170,7 @@ async function appendEvent(tabId, event, origin) {
     try {
       await saveEvents(key, events.slice(0, eventLimit), id)
       writeFailed = false
+      await updateTabBadge(tabId).catch(() => {})
     } catch (error) {
       writeFailed = true
       void chrome.runtime.sendMessage({ type: 'storage-warning' }).catch(() => {})
@@ -126,6 +181,7 @@ async function appendEvent(tabId, event, origin) {
 
 const clearPending = registerNetwork({
   appendEvent,
+  getSlowThreshold: () => slowThresholdMs,
   async isEnabled(origin) {
     await ready
     return Object.hasOwn(sites, origin)
@@ -227,6 +283,7 @@ async function setSite(origin, enabled) {
   await applySettings(next)
   await activateOpenPages(origin, enabled)
   if (!enabled) await clearSiteEvents([origin])
+  await updateOriginBadges(origin)
 }
 
 async function requireGrant(origin) {
@@ -248,6 +305,28 @@ async function panelMessage(message) {
     await deleteSnapshot(message.id)
     return { ok: true }
   }
+  if (message.type === 'update-snapshot-note') {
+    const note = await updateSnapshotNote(message.id, message.note)
+    return { ok: true, note }
+  }
+  if (message.type === 'set-slow-threshold') {
+    if (!SLOW_THRESHOLDS.includes(message.thresholdMs)) throw new Error('无效的慢请求阈值。')
+    await chrome.storage.local.set({ slowThresholdMs: message.thresholdMs })
+    slowThresholdMs = message.thresholdMs
+    return { ok: true }
+  }
+  if (message.type === 'dismiss-storage-warning') {
+    writeFailed = false
+    await chrome.storage.session.remove('storageWarning')
+    return { ok: true }
+  }
+  if (message.type === 'disable-origin') {
+    if (typeof message.targetOrigin !== 'string' || !Object.hasOwn(sites, message.targetOrigin)) {
+      throw new Error('无效的站点地址。')
+    }
+    await setSite(message.targetOrigin, false)
+    return { ok: true }
+  }
   const tab = await chrome.tabs.get(message.tabId)
   const origin = siteOf(tab.url)
   const enabled = Object.hasOwn(sites, origin)
@@ -256,8 +335,10 @@ async function panelMessage(message) {
   if (message.type === 'panel-state') {
     const session = enabled ? await chrome.storage.session.get([key, 'storageWarning']) : {}
     const events = session[key] ?? []
+    const enabledSites = Object.keys(sites).sort().map(site => ({ origin: site, trailEnabled: !!trailSites[site] }))
     return {
       ok: true, origin, enabled, paused: Boolean(control.paused), trailEnabled: !!trailSites[origin],
+      slowThresholdMs, enabledSites,
       storageWarning: session.storageWarning, writeFailed,
       ...(origin && pageContext(tab.url)),
       events: events.filter(e => e.origin === origin)
@@ -278,6 +359,7 @@ async function panelMessage(message) {
       if (message.paused) await clearPending({ tabId: tab.id, origin })
       await visit(tab.id, tab.url)
       await refreshResponses(tab.id)
+      await updateTabBadge(tab.id, tab.url)
     }
   } else if (message.type === 'clear-events' || message.type === 'save-snapshot') {
     const page = message.page
@@ -312,6 +394,7 @@ async function panelMessage(message) {
     await updateControls(tab.id, origin, cleared, { [key]: remaining })
     await clearPending({ tabId: tab.id, origin, page, before: openedAt })
     if (page === null || page === pageContext(tab.url).page) await forgetTrails(tab.id, origin, openedAt)
+    await updateTabBadge(tab.id, tab.url)
     return { ok: true, count: events.length - remaining.length }
   } else {
     throw new Error('无效的采集操作。')
@@ -363,8 +446,19 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
   return true
 })
 
-chrome.tabs.onUpdated.addListener((tabId, change) => {
-  if (change.url) void serialize(() => visit(tabId, change.url))
+chrome.tabs.onUpdated.addListener((tabId, change, tab) => {
+  if (change.url) {
+    void serialize(async () => {
+      await visit(tabId, change.url)
+      await updateTabBadge(tabId, change.url)
+    })
+  } else if (change.status === 'complete' && tab?.url) {
+    void serialize(() => updateTabBadge(tabId, tab.url))
+  }
+})
+
+chrome.tabs.onActivated.addListener(({ tabId }) => {
+  void serialize(() => updateTabBadge(tabId))
 })
 
 chrome.tabs.onRemoved.addListener(tabId => {
@@ -395,6 +489,7 @@ async function reconcilePermissions() {
     await clearSiteEvents(removed)
     for (const site of removed) await activateOpenPages(site, false)
   }
+  await updateAllBadges()
 }
 
 function configure(installed = false) {

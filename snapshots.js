@@ -1,7 +1,9 @@
+import { isSlowRequest } from './network.js'
 import { redactText } from './responses.js'
 
 // Keep saved incidents in extension-local IndexedDB. Live tab events stay in storage.session.
-const retention = 7 * 24 * 60 * 60 * 1000
+export const SNAPSHOT_RETENTION_MS = 7 * 24 * 60 * 60 * 1000
+const retention = SNAPSHOT_RETENTION_MS
 let database
 
 function openDatabase() {
@@ -61,12 +63,38 @@ export async function listSnapshots() {
     request.onsuccess = () => {
       const cursor = request.result
       if (!cursor) return
-      const { events, ...summary } = cursor.value
-      summaries.push(summary)
+      const { events = [], ...summary } = cursor.value
+      const breakdown = { failure: 0, error: 0, slow: 0, cancelled: 0 }
+      for (const event of events) {
+        const isCancelled = event.networkError === 'net::ERR_ABORTED'
+        const isFailed = event.kind === 'request' && !isCancelled && (event.status >= 400 || !!event.networkError)
+        if (isCancelled) breakdown.cancelled++
+        else if (event.kind === 'error') breakdown.error++
+        else if (isFailed) breakdown.failure++
+        else if (isSlowRequest(event)) breakdown.slow++
+      }
+      summaries.push({ ...summary, breakdown })
       cursor.continue()
     }
   })
   return summaries
+}
+
+export async function updateSnapshotNote(id, note) {
+  const trimmed = String(note ?? '').trim().slice(0, 100)
+  let found = false
+  await transaction('readwrite', store => {
+    const request = store.get(id)
+    request.onsuccess = () => {
+      const item = request.result
+      if (!item || item.createdAt <= Date.now() - retention) return
+      found = true
+      item.note = trimmed
+      store.put(item)
+    }
+  })
+  if (!found) throw new Error('该现场已过期或已删除。')
+  return trimmed
 }
 
 export async function getSnapshot(id) {

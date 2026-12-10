@@ -39,16 +39,27 @@ Suppose you click **Save** on an order page and get an error.
 
 ## Read the side panel
 
-### Pages and filters
+### Toolbar badge and global settings
+
+The toolbar badge covers the current site in the current tab. A **red number** counts failed requests and JavaScript errors. If there are none, an **orange number** counts slow requests. A green dot means capture is running with no such records. Two vertical bars mean capture is paused. Canceled requests do not count toward the badge.
+
+Click the gear in the upper right of the panel to access **Global settings**.
+
+- Set **Slow request threshold** to 1, 3, 5, or 10 seconds. The default is 3 seconds. Changes apply across all sites to requests that finish after the change. Existing records and saved snapshots keep their original classifications.
+- Expand **Enabled sites** to see where capture and action recording are enabled. Click the × beside a site and confirm to disable capture and clear its live records in every tab. Saved snapshots remain available.
+
+### Pages, search, and filters
 
 **Follow current page** is the default. Choose a specific path to keep it in view as you navigate, or select **All pages** to group this site's records by path in the current tab. Each request belongs to the page where it started. Page grouping ignores query strings and ordinary anchors but keeps routes such as `#/path` and `#!/path`.
+
+Search by path, HTTP method, status code, Trace ID, error message, or function name. Search also checks stack traces and available response bodies. It ignores case and works alongside the page and record type filters.
 
 | Filter | What it shows |
 | --- | --- |
 | All | Every record in the selected pages. Canceled requests are collapsed by default. |
 | Failed | HTTP 400–599 responses and network errors. An application error in an HTTP 200 response does not count as a failed request. |
 | Errors | Uncaught JavaScript errors and unhandled Promise rejections in the top-level page. Errors handled by the app, ordinary pop-ups, and `console.error` alone do not create records. |
-| Slow | Requests with a measured duration of at least 3 seconds, excluding cancellations. A slow request that fails appears under both **Failed** and **Slow**. |
+| Slow | Requests that reached the threshold in effect when they finished, excluding cancellations. A slow request that fails appears under both **Failed** and **Slow**. |
 | Canceled | Requests the browser reports as `net::ERR_ABORTED`. |
 
 ### Trace IDs and related records
@@ -59,7 +70,7 @@ When a request and an error have the same Trace ID, use **Related errors** or **
 
 ### Recent actions
 
-Action recording is off by default. If capture is already enabled, open **Site settings** in the upper right and turn on **Record actions on this site**. The setting applies to the site, and each tab has its own action history.
+Action recording is off by default. Once capture is enabled, click **Actions off** beside the site name to start recording or **Actions on** to stop. You can also toggle recording in **Site settings**. The setting applies to the site, and each tab has its own action history.
 
 - Each failed request or JavaScript error can include up to **20 actions from the previous 60 seconds**. For requests, the cutoff is when the request started. For errors, it is when the error occurred. Actions taken while waiting for a response are excluded from that request's history.
 - The extension records navigation, clicks, typing, selections, and switches between tabs within the page. It groups continuous typing and rapid repeated clicks. It records control names and omits typed values, selected values, and URL query strings. It skips sensitive fields such as passwords and verification codes, as well as rich-text editors.
@@ -79,13 +90,16 @@ The extension can preview HTTP 4xx and 5xx responses from Fetch or XMLHttpReques
 | Action | What happens |
 | --- | --- |
 | Copy summary | Copies a summary of the record. If exactly one other record matches, it adds the related request or the first line of the related error. It omits recent actions, response bodies, full stack traces, and request URL query strings. |
-| Copy with steps | Appends the record's recent actions to the summary. To copy a response separately, expand **Response body** and click its copy icon. |
-| Save snapshot | Saves the records for the selected pages, page paths, browser version, and operating system. Add an optional note and choose **Include recent actions** or **Include response bodies** independently. Both are off by default. Open **Saved** to review, filter, or delete snapshots. |
+| Copy with steps | Appends the record's recent actions to the summary. Expand **Response body** or **Stack trace** to copy either separately. |
+| Live records → Export Markdown | Click the download icon and confirm the filtered selection. The report includes available stack traces. Choose whether to include recent actions and response bodies separately. Both options are off by default. |
+| Save snapshot | Saves the records for the selected pages, page paths, browser version, and operating system. Add an optional note and choose **Include recent actions** or **Include response bodies** independently. Both are off by default. Click **View now** to open the new snapshot. |
+| Saved | Check counts by type and time until expiry, or delete individual snapshots. Open a snapshot and click the pencil to edit its note. Editing does not extend the retention period. |
+| Saved snapshot → Copy report or export Markdown | The report includes the stack traces, recent actions, and response bodies saved with the filtered records. Check for sensitive information before sharing. |
 | Clear records | Removes live records for the selected pages. Saved snapshots are unaffected. |
 | Pause or resume | Affects this site in the current tab only. Events during a pause cannot be recovered. |
 | Site settings → Disable for this site | Removes the site's settings and clears its live records across all tabs. Saved snapshots remain available. |
 
-**Saving and clearing apply to every record type in the selected pages.** Even when you're viewing only **Failed**, the operation includes JavaScript errors in the same pages. The confirmation dialog shows how many records the filter hides. Records that arrive after the dialog opens are excluded.
+**Search and type filters apply to the list, copied reports, and Markdown exports. Saving and clearing include every record in the selected pages.** For example, if you search for `500` and click **Clear records**, the operation also removes JavaScript errors hidden by the search in those pages. The confirmation dialog shows how many records are hidden. Records that arrive after the dialog opens are excluded.
 
 ## Permissions and privacy
 
@@ -112,7 +126,7 @@ Open the [local demo](http://127.0.0.1:4173) and enable capture and recent actio
 | --- | --- |
 | Expand **筛选** (Filters), choose a time range, enter a search term, then click **保存订单** (Save order). | An HTTP 500 request and an unhandled Promise rejection share a Trace ID. Both show recent actions without the search term. The response preview hides the `token` value. |
 | Click **校验订单** (Validate order). | An XHR request returns HTTP 422. Expand the response body to read the text error. |
-| Click **发起慢请求** (Start slow request), immediately click **切换页面路径** (Change page path), then click **触发独立 JS 异常** (Trigger a JS error). | After about three seconds, select **All pages**. The slow request appears under the original page and the JS error under the new one. |
+| With the default 3-second threshold, click **发起慢请求** (Start slow request), immediately click **切换页面路径** (Change page path), then click **触发独立 JS 异常** (Trigger a JS error). | After about three seconds, select **All pages**. The slow request appears under the original page and the JS error under the new one. |
 | Click **取消请求** (Cancel request). | The request appears under **Canceled**. |
 
 ### Run the regression tests

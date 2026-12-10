@@ -2,6 +2,14 @@ const filter = { urls: ['http://*/*', 'https://*/*'] };
 const pendingKey = 'pendingRequests';
 const maxPending = 512;
 export const SLOW_REQUEST_MS = 3000;
+export const SLOW_THRESHOLDS = [1000, 3000, 5000, 10000];
+
+// A threshold change must not reclassify already captured requests. Earlier
+// versions always used three seconds, including in saved snapshots.
+export function isSlowRequest(event) {
+  return event.kind === 'request' && event.networkError !== 'net::ERR_ABORTED' &&
+    event.durationMs >= (event.slowThresholdMs ?? SLOW_REQUEST_MS);
+}
 
 function findTrace(headers = [], source) {
   for (const name of ['x-trace-id', 'traceparent']) {
@@ -29,7 +37,7 @@ function pageOrigin(details) {
   }
 }
 
-export function registerNetwork({ isEnabled, getRequestContext, getResponse, appendEvent }) {
+export function registerNetwork({ isEnabled, getRequestContext, getResponse, appendEvent, getSlowThreshold = () => SLOW_REQUEST_MS }) {
   const pending = new Map();
   const tasks = new Map();
   let saved = '[]';
@@ -178,7 +186,8 @@ export function registerNetwork({ isEnabled, getRequestContext, getResponse, app
     if (request === null) return;
     const elapsed = details.timeStamp - request?.startedAt;
     const timed = Number.isFinite(elapsed) && elapsed >= 0;
-    if (!failed && (!timed || elapsed < SLOW_REQUEST_MS)) return;
+    const slowThreshold = getSlowThreshold() || SLOW_REQUEST_MS;
+    if (!failed && (!timed || elapsed < slowThreshold)) return;
     const origin = pageOrigin(details);
     const url = new URL(details.url);
     const context = request?.context ?? await contextFor(details);
@@ -194,6 +203,7 @@ export function registerNetwork({ isEnabled, getRequestContext, getResponse, app
       ...context,
       ...preview,
       kind: 'request',
+      slowThresholdMs: slowThreshold,
       timestamp: Math.floor(details.timeStamp),
       ...(timed && { startedAt: Math.floor(request.startedAt), durationMs: Math.floor(elapsed) }),
       method: details.method,

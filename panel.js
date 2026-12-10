@@ -1,11 +1,13 @@
-import { SLOW_REQUEST_MS } from './network.js'
+import { SLOW_REQUEST_MS, isSlowRequest as slow } from './network.js'
 import { redactText } from './responses.js'
+import { SNAPSHOT_RETENTION_MS } from './snapshots.js'
 import { applyLanguage, locale, pick, t } from './i18n.js'
 
 const byId = id => document.getElementById(id)
 const settingsToggle = byId('settings-toggle')
 const settings = byId('site-settings')
 const pages = byId('page-filter')
+const keywordInput = byId('keyword-filter')
 const types = byId('type-filter')
 const list = byId('events')
 const dialog = byId('action-dialog')
@@ -19,7 +21,18 @@ function setLanguage(preference) {
 function recordCount(n) {
   return pick(n + ' 条', n + (n === 1 ? ' record' : ' records'))
 }
+function formatClockMs(ts) {
+  const ms = Math.abs(Math.floor(ts)) % 1000
+  return clock.format(ts) + '.' + String(ms).padStart(3, '0')
+}
+function formatDelta(stepTs, eventTs) {
+  const diff = eventTs - stepTs
+  if (!Number.isFinite(diff) || diff <= 0) return '0ms'
+  if (diff < 1000) return '-' + Math.round(diff) + 'ms'
+  return '-' + (diff / 1000).toFixed(1) + 's'
+}
 const followPage = '@current'
+let slowThresholdMs = SLOW_REQUEST_MS
 const filters = {
   all: () => true,
   failure: failed,
@@ -29,10 +42,10 @@ const filters = {
 }
 
 function newView(page) {
-  return { page, type: 'all', cards: new Map(), scroll: 0 }
+  return { page, type: 'all', query: '', cards: new Map(), scroll: 0 }
 }
 
-let current = { events: [] }
+let current = { events: [], enabledSites: [], slowThresholdMs: SLOW_REQUEST_MS }
 let snapshot = null
 let liveView = newView(followPage)
 let savedView
@@ -60,16 +73,30 @@ function icon(name) {
   return svg
 }
 
-function feedback(message, problem = false) {
+function feedback(message, problem = false, action = null) {
   const node = byId('feedback')
   clearTimeout(feedbackTimer)
   node.classList.toggle('problem', problem)
-  node.textContent = message
-  if (message) feedbackTimer = setTimeout(() => { node.textContent = '' }, problem || message.length > 20 ? 6000 : 2600)
+  node.replaceChildren()
+  if (message) {
+    node.append(element('span', '', message))
+    if (action) {
+      const btn = element('button', 'feedback-action', action.label)
+      btn.type = 'button'
+      btn.addEventListener('click', () => {
+        feedback('')
+        action.onClick()
+      })
+      node.append(btn)
+    }
+    const timeout = action ? 6500 : (problem || message.length > 20 ? 6000 : 2600)
+    feedbackTimer = setTimeout(() => { node.replaceChildren() }, timeout)
+  }
 }
 
 function showSettings(open) {
   settings.hidden = !open
+  if (open) window.scrollTo(0, 0)
   settingsToggle.setAttribute('aria-expanded', String(open))
 }
 
@@ -78,6 +105,12 @@ document.addEventListener('keydown', event => {
   if (event.key === 'Escape' && !settings.hidden && !dialog.open) {
     showSettings(false)
     settingsToggle.focus()
+  }
+})
+document.addEventListener('click', event => {
+  if (settings.hidden || dialog.open) return
+  if (!settings.contains(event.target) && !settingsToggle.contains(event.target)) {
+    showSettings(false)
   }
 })
 
@@ -97,22 +130,28 @@ function copyButton(value, label, withSteps = false) {
     copy.append(withSteps ? t('连同步骤复制') : t('复制现场'))
     copy.title = withSteps ? t('复制现场摘要及操作轨迹') : t('仅复制摘要，不含操作轨迹、响应正文和错误栈')
   } else copy.setAttribute('aria-label', copy.title)
+  let resetTimer
   copy.addEventListener('click', async () => {
     const text = summary ? value() : value.textContent
     try {
       await navigator.clipboard.writeText(text)
       if (!copy.isConnected) return
+      clearTimeout(resetTimer)
       copy.firstElementChild.replaceWith(icon('check'))
-      setTimeout(() => copy.firstElementChild.replaceWith(icon('copy')), 1600)
+      resetTimer = setTimeout(() => {
+        if (copy.isConnected) copy.firstElementChild.replaceWith(icon('copy'))
+      }, 1600)
       feedback(pick('已复制' + label, 'Copied ' + label.trim() + '.'))
     } catch {
       if (!copy.isConnected) return
       if (summary) {
+        const container = copy.closest('.event-body')
+        container.querySelector('.manual-copy')?.remove()
         const field = element('textarea', 'manual-copy')
         field.readOnly = true
         field.setAttribute('aria-label', t('现场摘要'))
         field.value = text
-        copy.closest('.event-body').append(field)
+        container.append(field)
         field.addEventListener('blur', () => field.remove(), { once: true })
         field.focus()
         field.select()
@@ -160,12 +199,11 @@ function highlightJSON(code) {
 }
 
 function responseDetails(event) {
-  const details = disclosure('response', t('响应正文'))
   if (!event.responseBody) {
     const reason = t(event.responseReason || (snapshot ? '保存现场时未附带响应正文。' : '当前请求没有可读取的响应正文。'))
-    details.append(element('p', 'hint', reason))
-    return details
+    return element('p', 'hint no-response', pick('无响应正文 · ', 'No response body · ') + reason)
   }
+  const details = disclosure('response', t('响应正文'))
   const preview = element('div', 'body-preview')
   // Captured data may contain literal text identical to a redaction marker.
   const body = element('pre', '', event.responseBody)
@@ -185,8 +223,15 @@ function failed(event) {
   return event.kind === 'request' && !cancelled(event) && (event.status >= 400 || !!event.networkError)
 }
 
-function slow(event) {
-  return !cancelled(event) && event.durationMs >= SLOW_REQUEST_MS
+function matchesQuery(event, rawQuery) {
+  const query = rawQuery.trim().toLowerCase()
+  if (!query) return true
+  const fields = [
+    event.url, event.method, event.page, event.traceId,
+    event.status != null ? String(event.status) : '',
+    event.networkError, event.message, event.stack, event.responseBody
+  ]
+  return fields.some(value => typeof value === 'string' && value.toLowerCase().includes(query))
 }
 
 function relatedEvents(event) {
@@ -234,6 +279,77 @@ function stepText(step) {
   return pick(zh + '「' + name + '」', en + ' “' + name + '”')
 }
 
+// Page content can contain Markdown links, HTML or closing code fences.
+// Keep the rendered text literal even in viewers that allow raw HTML.
+function reportText(text) {
+  return text.replace(/[\r\n]+/g, ' ').replace(/[\\`*_[\]<>!#~|&]/g, '\\$&')
+}
+
+function codeFence(text) {
+  let length = 3
+  for (const run of text.matchAll(/`+/g)) length = Math.max(length, run[0].length + 1)
+  return '`'.repeat(length)
+}
+
+function buildMarkdownReport(title, metaLines, events) {
+  const lines = ['# ' + reportText(title), '']
+  for (const line of metaLines) if (line) lines.push('- ' + reportText(line))
+  lines.push('')
+  events.forEach((event, idx) => {
+    const timeStr = new Date(event.timestamp).toLocaleString(locale, { hourCycle: 'h23' }) + ' (' + formatClockMs(event.timestamp) + ')'
+    if (event.kind === 'request') {
+      const url = new URL(event.url)
+      const statusText = event.networkError || ('HTTP ' + (event.status ?? t('未知')))
+      lines.push(`## ${idx + 1}. ${reportText(event.method + ' ' + url.pathname + ' · ' + statusText)}`)
+      lines.push(`- ${pick('时间', 'Time')}: ${timeStr}`)
+      lines.push(`- ${pick('页面', 'Page')}: ${reportText(event.page)}`)
+      lines.push(`- ${pick('请求', 'Request')}: ${reportText(event.method + ' ' + url.origin + url.pathname)}`)
+      if (Number.isFinite(event.durationMs)) lines.push(`- ${pick('耗时', 'Duration')}: ${event.durationMs} ms`)
+    } else {
+      const kindLabel = event.errorType === 'unhandledrejection' ? 'Promise' : 'JS'
+      lines.push(`## ${idx + 1}. ${kindLabel} · ${reportText(redactText(event.message.split(/[\r\n]/, 1)[0]))}`)
+      lines.push(`- ${pick('时间', 'Time')}: ${timeStr}`)
+      lines.push(`- ${pick('页面', 'Page')}: ${reportText(event.page)}`)
+    }
+    if (event.traceId) lines.push(`- Trace ID: \`${event.traceId}\``)
+    if (event.stack) {
+      const stack = redactText(event.stack)
+      const fence = codeFence(stack)
+      lines.push('', `### ${t('错误栈')}`, fence, stack, fence)
+    }
+    if (event.trail?.length) {
+      const end = event.kind === 'error' ? t('前端异常') : event.networkError ? t('网络错误') : t('请求失败') + ' · ' + event.status
+      const rows = [...event.trail, { action: 'failure', timestamp: event.timestamp, label: end }]
+      lines.push('', `### ${t('操作轨迹')}`)
+      for (const step of rows) {
+        const delta = step.action === 'failure' ? '' : ` (${formatDelta(step.timestamp, event.timestamp)})`
+        lines.push(`- \`${formatClockMs(step.timestamp)}\`${delta} ${reportText(stepText(step))}`)
+      }
+    }
+    if (event.responseBody) {
+      const lang = event.responseBody.startsWith('{') || event.responseBody.startsWith('[') ? 'json' : ''
+      const fence = codeFence(event.responseBody)
+      lines.push('', `### ${t('响应正文')}`, fence + lang, event.responseBody, fence)
+    }
+    lines.push('')
+  })
+  return lines.join('\n').trim() + '\n'
+}
+
+function downloadMarkdown(filename, content) {
+  const blob = new Blob([content], { type: 'text/markdown;charset=utf-8' })
+  const url = URL.createObjectURL(blob)
+  const link = element('a')
+  link.href = url
+  link.download = filename
+  link.click()
+  setTimeout(() => URL.revokeObjectURL(url), 1000)
+}
+
+function safeFileSlug(text) {
+  return text.replace(/[^a-z0-9\u4e00-\u9fff._-]+/gi, '-').replace(/^-+|-+$/g, '').slice(0, 48) || 'browser-x-ray'
+}
+
 function trailDetails(event) {
   const details = disclosure('trail', t('操作轨迹'))
   details.firstElementChild.append(element('span', 'step-count', pick(event.trail.length + ' 步', '(' + event.trail.length + ')')))
@@ -251,9 +367,16 @@ function trailDetails(event) {
       const row = element('li', 'step ' + step.action)
       const time = element('time', '', clock.format(step.timestamp))
       time.dateTime = new Date(step.timestamp).toISOString()
+      time.title = formatClockMs(step.timestamp)
       const marker = element('span', 'step-marker')
       marker.append(icon(stepTypes[step.action][2]))
-      row.append(time, marker, element('span', '', stepText(step)))
+      const labelNode = element('span', 'step-label', stepText(step))
+      row.append(time, marker, labelNode)
+      if (step.action !== 'failure') {
+        const delta = element('span', 'step-delta', formatDelta(step.timestamp, event.timestamp))
+        delta.title = formatClockMs(step.timestamp)
+        row.append(delta)
+      }
       steps.append(row)
     }
   }, { once: true })
@@ -262,11 +385,17 @@ function trailDetails(event) {
 
 function locateEvent(target) {
   const view = snapshot ? savedView : liveView
-  if (!filters[view.type](target)) {
+  let changed = false
+  if (!filters[view.type](target) || !matchesQuery(target, view.query)) {
+    view.query = ''
+    keywordInput.value = ''
+    byId('clear-keyword').hidden = true
     changeFilters(view.page, 'all')
-    feedback(t('已切换到「全部」，显示关联记录。'))
+    changed = true
   }
+  if (changed) feedback(t('已切换到「全部」，显示关联记录。'))
   const card = view.cards.get(target.id)
+  if (!card) return
   const group = card.closest('.cancelled-group')
   if (group) group.open = true
   card.querySelector('.record').open = true
@@ -326,7 +455,7 @@ function eventCard(event, expanded) {
   const date = new Date(event.timestamp)
   const time = element('time', '', clock.format(date))
   time.dateTime = date.toISOString()
-  time.title = date.toLocaleString(locale)
+  time.title = date.toLocaleString(locale) + ' (' + formatClockMs(event.timestamp) + ')'
 
   if (event.kind === 'request') {
     const url = new URL(event.url)
@@ -388,7 +517,10 @@ function eventCard(event, expanded) {
     if (event.stack) {
       const details = disclosure('stack', t('错误栈'))
       details.open = expanded
-      details.append(element('pre', '', event.stack))
+      const preview = element('div', 'body-preview')
+      const pre = element('pre', '', event.stack)
+      preview.append(pre, copyButton(pre, t('错误栈')))
+      details.append(preview)
       body.append(details)
     } else {
       body.append(element('p', 'hint no-trace', t('浏览器未提供错误栈')))
@@ -476,34 +608,48 @@ function renderRecords() {
   const view = snapshot ? savedView : liveView
   const canRead = !!snapshot || state.enabled
   const paths = new Set(state.page ? [state.page] : [])
+  const pathCounts = new Map()
   const retained = new Map()
   for (const event of state.events) {
     paths.add(event.page)
+    pathCounts.set(event.page, (pathCounts.get(event.page) || 0) + 1)
     retained.set(event.id, event)
   }
   for (const [id, card] of view.cards) {
-    if (!retained.has(id) || (!retained.get(id).responseBody && card.querySelector('.body-preview'))) {
+    if (!retained.has(id) || (!retained.get(id).responseBody && card.querySelector('.body-preview') && retained.get(id).kind === 'request')) {
       card.remove()
       view.cards.delete(id)
     }
   }
   if (view.page && view.page !== followPage) paths.add(view.page)
+  const suffix = n => n > 0 ? ' (' + n + ')' : ''
   const options = []
-  if (!snapshot) options.push(new Option(t('跟随当前页') + ' · ' + (state.page || '—'), followPage))
-  options.push(new Option(t('全部页面'), ''))
-  for (const path of paths) options.push(new Option(path, path))
+  if (!snapshot) {
+    const currentCount = state.page ? (pathCounts.get(state.page) || 0) : 0
+    options.push(new Option(t('跟随当前页') + ' · ' + (state.page || '—') + suffix(currentCount), followPage))
+  }
+  options.push(new Option(t('全部页面') + suffix(state.events.length), ''))
+  for (const path of paths) options.push(new Option(path + suffix(pathCounts.get(path) || 0), path))
   // Do not rebuild the native picker while its options are unchanged.
   if (options.length !== pages.length || options.some((o, i) => o.text !== pages.options[i].text)) {
     pages.replaceChildren(...options)
   }
   pages.value = view.page
   pages.title = pages.selectedOptions[0].text
+  if (keywordInput.value !== view.query) keywordInput.value = view.query
+  byId('clear-keyword').hidden = !view.query
+  const slowLabel = types.querySelector('input[value="slow"]')?.parentElement
+  if (slowLabel) {
+    const secs = slowThresholdMs / 1000
+    slowLabel.title = pick('新请求的慢请求阈值为 ' + secs + ' 秒', 'Threshold for new requests: ' + secs + 's')
+  }
   const page = pageScope()
   const scoped = state.events.filter(event => !page || event.page === page)
-  const visible = scoped.filter(filters[view.type])
+  const searched = view.query.trim() ? scoped.filter(event => matchesQuery(event, view.query)) : scoped
+  const visible = searched.filter(filters[view.type])
   for (const input of types.querySelectorAll('input')) {
     input.checked = input.value === view.type
-    const number = scoped.filter(filters[input.value]).length
+    const number = searched.filter(filters[input.value]).length
     const count = input.nextElementSibling
     if (count.textContent !== String(number)) count.textContent = number
   }
@@ -511,12 +657,20 @@ function renderRecords() {
   byId('filters').hidden = !canRead
   byId('record-actions').hidden = !!snapshot || !state.enabled
   byId('clear-events').disabled = byId('save-snapshot').disabled = busy || scoped.length === 0
+  byId('export-live').disabled = busy || visible.length === 0
+  byId('copy-report').disabled = byId('export-snapshot').disabled = visible.length === 0
   byId('count').textContent = recordCount(visible.length)
   const empty = byId('empty-text')
   byId('empty').hidden = visible.length > 0
-  byId('show-all').hidden = !canRead || scoped.length > 0 || !state.events.length
+  const hasQuery = Boolean(view.query.trim())
+  byId('clear-search-btn').hidden = !canRead || !hasQuery
+  byId('show-all').hidden = !canRead || hasQuery || scoped.length > 0 || !state.events.length
+  byId('reload-tab').hidden = !canRead || !!snapshot || hasQuery || state.paused || state.events.length > 0
   if (!state.origin) empty.textContent = t('请打开 HTTP 或 HTTPS 网页。')
   else if (!canRead) empty.textContent = t('启用后自动记录本站的失败请求、慢请求和页面异常，包括跨域接口请求。')
+  else if (hasQuery && !searched.length) empty.textContent = pick(
+    '没有匹配「' + view.query.trim() + '」的记录。',
+    'No records match “' + view.query.trim() + '”.')
   else if (scoped.length) empty.textContent = pick(
     '该类型暂无记录。所选页面共 ' + scoped.length + ' 条。' + (snapshot ? '' : '保存和清空包含全部类型。'),
     'No matches in ' + recordCount(scoped.length) + '.' + (snapshot ? '' : ' Save and clear apply to all types.'))
@@ -537,15 +691,70 @@ function changeFilters(page, type) {
 
 pages.addEventListener('change', () => changeFilters(pages.value, types.querySelector(':checked').value))
 types.addEventListener('change', event => changeFilters(pages.value, event.target.value))
+keywordInput.addEventListener('input', () => {
+  const view = snapshot ? savedView : liveView
+  view.query = keywordInput.value
+  renderRecords()
+})
+function clearSearch() {
+  const view = snapshot ? savedView : liveView
+  view.query = ''
+  keywordInput.value = ''
+  renderRecords()
+  keywordInput.focus()
+}
+byId('clear-keyword').addEventListener('click', clearSearch)
+byId('clear-search-btn').addEventListener('click', clearSearch)
 byId('show-all').addEventListener('click', () => {
   changeFilters('', 'all')
   pages.focus()
 })
+byId('reload-tab').addEventListener('click', () => {
+  if (current.tabId != null) void chrome.tabs.reload(current.tabId).catch(() => {})
+})
+
+let sitesKey
+function renderEnabledSites(enabledSites = []) {
+  // Live events must not replace the button a keyboard user is focused on.
+  const key = JSON.stringify([locale, enabledSites])
+  if (sitesKey === key) return
+  sitesKey = key
+  byId('enabled-sites-count').textContent = pick(enabledSites.length + ' 个', '(' + enabledSites.length + ')')
+  byId('enabled-sites-empty').hidden = enabledSites.length > 0
+  const ul = byId('enabled-sites-list')
+  ul.replaceChildren()
+  for (const item of enabledSites) {
+    const li = element('li', 'enabled-site-row')
+    const info = element('div', 'enabled-site-info')
+    const host = element('span', 'enabled-site-host', new URL(item.origin).host)
+    host.title = item.origin
+    info.append(host)
+    if (item.trailEnabled) info.append(element('span', 'site-tag', t('轨迹')))
+    const remove = element('button', 'square danger')
+    remove.type = 'button'
+    const label = pick('停用 ' + new URL(item.origin).host, 'Disable ' + new URL(item.origin).host)
+    remove.title = label
+    remove.setAttribute('aria-label', label)
+    remove.append(icon('x'))
+    remove.addEventListener('click', () => {
+      confirmAction(
+        t('停用站点采集？'),
+        pick('将停止采集 ' + item.origin + ' 并清空所有标签页中该站的临时记录。已保存现场保留。',
+          'Stop capturing ' + item.origin + ' and clear its temporary records in every tab. Saved snapshots stay available.'),
+        t('停用采集'),
+        { type: 'disable-origin', targetOrigin: item.origin }
+      )
+    })
+    li.append(info, remove)
+    ul.append(li)
+  }
+}
 
 function render(state) {
   const changed = state.origin !== current.origin || state.tabId !== current.tabId
   const moved = current.page !== state.page
   const reset = changed || state.enabled !== current.enabled
+  if (state.slowThresholdMs) slowThresholdMs = state.slowThresholdMs
   if (reset) {
     showSettings(false)
     liveView = newView(followPage)
@@ -555,16 +764,26 @@ function render(state) {
   byId('site').title = state.origin || ''
   const warning = byId('storage-warning')
   warning.hidden = !state.enabled || !(state.storageWarning || state.writeFailed)
-  warning.textContent = state.writeFailed ? t('临时记录写入失败，部分错误可能未记录。')
+  byId('storage-warning-text').textContent = state.writeFailed ? t('临时记录写入失败，部分错误可能未记录。')
     : t('本次会话存储空间不足，已清理部分旧响应正文或记录。')
   const badge = byId('capture-status')
   badge.textContent = state.paused ? t('已暂停') : state.enabled ? t('采集中') : t('未采集')
   badge.classList.toggle('active', state.enabled && !state.paused)
+  badge.classList.toggle('paused', state.enabled && !!state.paused)
+  const trailBadge = byId('trail-badge')
+  trailBadge.hidden = !state.enabled
+  trailBadge.classList.toggle('active', !!state.trailEnabled)
+  trailBadge.textContent = state.trailEnabled ? t('含轨迹') : t('无轨迹')
+  trailBadge.title = state.trailEnabled ? t('点击关闭操作轨迹') : t('点击开启操作轨迹')
+  trailBadge.setAttribute('aria-pressed', String(!!state.trailEnabled))
   byId('toggle-site').hidden = !state.origin || state.enabled
   byId('start-trail-option').hidden = byId('toggle-site').hidden
+  byId('current-site-settings').hidden = !state.enabled
   if (reset) byId('start-trail').checked = false
   byId('enable-trail').checked = !!state.trailEnabled
-  settingsToggle.hidden = !state.enabled || byId('live').hidden
+  byId('slow-threshold').value = String(slowThresholdMs)
+  renderEnabledSites(state.enabledSites)
+  settingsToggle.hidden = byId('live').hidden
   const pause = byId('pause-capture')
   pause.hidden = !state.enabled
   const label = state.paused ? t('继续采集') : t('暂停采集')
@@ -588,10 +807,10 @@ async function refresh() {
   try {
     const [tab] = await chrome.tabs.query({ active: true, currentWindow: true })
     const state = tab?.id == null ? {} : await message({ type: 'panel-state', tabId: tab.id })
-    if (version === readVersion) render({ tabId: tab?.id, events: [], ...state })
+    if (version === readVersion) render({ tabId: tab?.id, events: [], enabledSites: [], ...state })
   } catch (error) {
     if (version !== readVersion) return
-    render({ events: [] })
+    render({ events: [], enabledSites: [] })
     feedback(error.message, true)
   }
 }
@@ -608,7 +827,7 @@ async function updateSite(payload, successMessage) {
   if (busy) return
   busy = true
   const { tabId, origin } = current
-  const controls = byId('live').querySelectorAll('button, input')
+  const controls = byId('live').querySelectorAll('button, input, select')
   for (const control of controls) control.disabled = true
   try {
     await message({ tabId, origin, ...payload })
@@ -634,9 +853,33 @@ byId('enable-trail').addEventListener('change', event => {
   const enabled = event.target.checked
   void updateSite({ type: 'set-trail', enabled }, enabled ? t('已开启本站操作轨迹。') : t('已停止记录新操作。'))
 })
+byId('trail-badge').addEventListener('click', () => {
+  const enabled = !current.trailEnabled
+  void updateSite({ type: 'set-trail', enabled }, enabled ? t('已开启本站操作轨迹。') : t('已停止记录新操作。'))
+})
 byId('pause-capture').addEventListener('click', () => {
   const paused = !current.paused
   void updateSite({ type: 'set-paused', paused }, paused ? t('已暂停当前标签页的采集。') : t('已继续采集。'))
+})
+byId('dismiss-warning').addEventListener('click', async () => {
+  try {
+    await message({ type: 'dismiss-storage-warning' })
+    await refresh()
+  } catch (error) {
+    feedback(error.message, true)
+  }
+})
+byId('slow-threshold').addEventListener('change', async event => {
+  const thresholdMs = Number(event.target.value)
+  try {
+    await message({ type: 'set-slow-threshold', thresholdMs })
+    await refresh()
+    const secs = thresholdMs / 1000
+    feedback(pick('慢请求阈值已设为 ' + secs + ' 秒。', 'Slow request threshold set to ' + secs + 's.'))
+  } catch (error) {
+    byId('slow-threshold').value = String(slowThresholdMs)
+    feedback(error.message, true)
+  }
 })
 
 function snapshotName(item) {
@@ -645,6 +888,23 @@ function snapshotName(item) {
 
 function savedTime(item) {
   return new Date(item.createdAt).toLocaleString(locale, { hourCycle: 'h23' })
+}
+
+function expiryMeta(createdAt) {
+  const remaining = createdAt + SNAPSHOT_RETENTION_MS - Date.now()
+  const days = Math.ceil(remaining / (24 * 60 * 60 * 1000))
+  if (days <= 1) return { text: pick('不足 1 天过期', 'Expires <1d'), urgent: true }
+  return { text: pick('剩余 ' + days + ' 天', days + 'd left'), urgent: false }
+}
+
+function breakdownText(b) {
+  if (!b) return ''
+  const parts = []
+  if (b.failure) parts.push(pick('失败 ' + b.failure, b.failure + ' failed'))
+  if (b.error) parts.push(pick('异常 ' + b.error, b.error + (b.error === 1 ? ' error' : ' errors')))
+  if (b.slow) parts.push(pick('慢请求 ' + b.slow, b.slow + ' slow'))
+  if (b.cancelled) parts.push(pick('取消 ' + b.cancelled, b.cancelled + ' canceled'))
+  return parts.join(' · ')
 }
 
 function renderHistoryToggle() {
@@ -662,8 +922,9 @@ function showView(view) {
   byId('live').hidden = view !== 'live'
   byId('snapshot').hidden = view !== 'snapshot'
   byId('records').hidden = view === 'history'
+  byId('note-edit-form').hidden = true
   showSettings(false)
-  settingsToggle.hidden = view !== 'live' || !current.enabled
+  settingsToggle.hidden = view !== 'live'
   renderHistoryToggle()
   feedback('')
   window.scrollTo(0, 0)
@@ -689,9 +950,24 @@ async function showHistory() {
       open.type = 'button'
       open.append(element('strong', '', snapshotName(item)))
       if (item.note) open.append(element('span', 'hint', item.origin + (item.page || ' · ' + t('全部页面'))))
-      open.append(element('span', 'hint', savedTime(item) + ' · ' + recordCount(item.count)))
+      const summaryParts = [savedTime(item), recordCount(item.count)]
+      const stats = breakdownText(item.breakdown)
+      if (stats) summaryParts.push(stats)
+      open.append(element('span', 'hint', summaryParts.join(' · ')))
+      const expiry = expiryMeta(item.createdAt)
+      open.append(element('span', 'hint expiry' + (expiry.urgent ? ' urgent' : ''), expiry.text))
       open.addEventListener('click', () => void openSnapshot(item.id))
-      row.append(open)
+      const del = element('button', 'square danger delete-saved')
+      del.type = 'button'
+      del.title = t('删除现场')
+      del.setAttribute('aria-label', t('删除现场'))
+      del.append(icon('trash-2'))
+      del.addEventListener('click', () => {
+        confirmAction(t('删除已保存现场？'), pick('将从本机永久删除「' + snapshotName(item) + '」。',
+          'Permanently delete “' + snapshotName(item) + '” from this device?'),
+          t('删除'), { type: 'delete-snapshot', id: item.id })
+      })
+      row.append(open, del)
       items.append(row)
     }
   } catch (error) {
@@ -702,14 +978,16 @@ async function showHistory() {
 function renderSnapshotInfo() {
   byId('snapshot-title').textContent = snapshotName(snapshot)
   byId('snapshot-source').textContent = snapshot.note ? snapshot.origin + (snapshot.page || ' · ' + t('全部页面')) : ''
-  byId('snapshot-time').textContent = pick('保存于 ', 'Saved ') + savedTime(snapshot)
+  const expiry = expiryMeta(snapshot.createdAt)
+  byId('snapshot-time').textContent = pick('保存于 ', 'Saved ') + savedTime(snapshot) + ' · ' + expiry.text
   byId('snapshot-env').textContent = snapshot.environment
 }
 
-async function openSnapshot(id) {
+async function openSnapshot(id, direct = false) {
   try {
     const response = await message({ type: 'get-snapshot', id })
-    if (byId('history').hidden) return
+    if (!direct && byId('history').hidden) return
+    if (!byId('live').hidden) liveView.scroll = window.scrollY
     snapshot = response.snapshot
     savedView = newView(snapshot.page || '')
     renderSnapshotInfo()
@@ -734,8 +1012,107 @@ byId('back-to-history').addEventListener('click', () => {
   byId('history-toggle').focus()
 })
 
+byId('edit-snapshot-note').addEventListener('click', () => {
+  if (!snapshot) return
+  const form = byId('note-edit-form')
+  const input = byId('note-edit-input')
+  form.hidden = !form.hidden
+  if (!form.hidden) {
+    input.value = snapshot.note || ''
+    input.focus()
+    input.select()
+  }
+})
+byId('cancel-note-edit').addEventListener('click', () => {
+  byId('note-edit-form').hidden = true
+  byId('edit-snapshot-note').focus()
+})
+byId('note-edit-form').addEventListener('submit', async event => {
+  event.preventDefault()
+  if (!snapshot) return
+  const editing = snapshot
+  const saveBtn = byId('save-note-edit')
+  saveBtn.disabled = true
+  try {
+    const { note } = await message({ type: 'update-snapshot-note', id: editing.id, note: byId('note-edit-input').value })
+    if (snapshot !== editing) return
+    editing.note = note
+    renderSnapshotInfo()
+    byId('note-edit-form').hidden = true
+    feedback(t('已更新备注。'))
+  } catch (error) {
+    if (snapshot === editing) feedback(error.message, true)
+  } finally {
+    saveBtn.disabled = false
+  }
+})
+
+function currentReportEvents() {
+  const state = snapshot || current
+  const view = snapshot ? savedView : liveView
+  const page = pageScope()
+  const scoped = state.events.filter(event => !page || event.page === page)
+  const searched = view.query.trim() ? scoped.filter(event => matchesQuery(event, view.query)) : scoped
+  return searched.filter(filters[view.type])
+}
+
+function snapshotMarkdown() {
+  const events = currentReportEvents()
+  const title = snapshotName(snapshot)
+  const page = pageScope()
+  const meta = [
+    pick('来源：', 'Source: ') + snapshot.origin + (page || ' · ' + t('全部页面')),
+    pick('保存于：', 'Saved: ') + savedTime(snapshot),
+    pick('环境：', 'Environment: ') + snapshot.environment,
+    pick('记录数：', 'Records: ') + recordCount(events.length)
+  ]
+  return { events, md: buildMarkdownReport(title, meta, events), slug: safeFileSlug(title) }
+}
+
+byId('copy-report').addEventListener('click', async () => {
+  if (!snapshot) return
+  const { events, md } = snapshotMarkdown()
+  if (!events.length) return
+  try {
+    await navigator.clipboard.writeText(md)
+    feedback(pick('已复制报告（' + recordCount(events.length) + '）。', 'Copied report (' + recordCount(events.length) + ').'))
+  } catch {
+    feedback(t('无法访问剪贴板，请改用导出 Markdown。'), true)
+  }
+})
+byId('export-snapshot').addEventListener('click', () => {
+  if (!snapshot) return
+  const { events, md, slug } = snapshotMarkdown()
+  if (!events.length) return
+  downloadMarkdown(slug + '.md', md)
+  feedback(t('已导出 Markdown 报告。'))
+})
+byId('export-live').addEventListener('click', () => {
+  const events = currentReportEvents()
+  if (!events.length) return
+  const page = pageScope()
+  const scope = current.origin + (page || ' · ' + t('全部页面'))
+  confirmAction(t('导出 Markdown'), scope + '\n' + pick(
+    '导出当前筛选的 ' + recordCount(events.length) + '记录，包含已有的错误栈。分享前请检查敏感信息。',
+    'Export ' + recordCount(events.length) + ' matching the current filters, including available stacks. Check for sensitive data before sharing.'),
+    pick('导出', 'Export'), { type: 'export-live', events, page })
+})
+
+function exportLiveReport(origin, page, events) {
+  const host = new URL(origin).host
+  const title = host + (page || ' · ' + t('全部页面'))
+  const meta = [
+    pick('来源：', 'Source: ') + origin + (page || ' · ' + t('全部页面')),
+    pick('导出于：', 'Exported: ') + new Date().toLocaleString(locale, { hourCycle: 'h23' }),
+    pick('记录数：', 'Records: ') + recordCount(events.length)
+  ]
+  downloadMarkdown(safeFileSlug(host + (page || '')) + '.md', buildMarkdownReport(title, meta, events))
+  feedback(pick('已导出 ' + recordCount(events.length) + ' 为 Markdown。', 'Exported ' + recordCount(events.length) + ' as Markdown.'))
+}
+
 function confirmAction(title, detail, submit, payload) {
   const saving = payload.type === 'save-snapshot'
+  const exporting = payload.type === 'export-live'
   const note = byId('snapshot-note')
   const button = byId('confirm-action')
   byId('action-heading').textContent = title
@@ -744,23 +1121,36 @@ function confirmAction(title, detail, submit, payload) {
   byId('note-row').hidden = !saving
   const include = byId('include-responses')
   include.checked = false
-  const responses = saving ? payload.events.filter(event => event.responseBody).length : 0
+  const responses = payload.events?.filter(event => event.responseBody).length ?? 0
   byId('response-option').hidden = !responses
+  byId('response-choice').textContent = exporting ? pick('附带响应正文', 'Include response bodies') : t('同时保存响应正文')
   byId('response-count').textContent = pick('（' + responses + ' 条）', ' (' + responses + ')')
-  const trailCount = saving ? payload.events.filter(event => event.trail?.length).length : 0
+  const trailCount = payload.events?.filter(event => event.trail?.length).length ?? 0
   byId('include-trail').checked = false
   byId('save-trail-option').hidden = !trailCount
+  byId('trail-choice').textContent = exporting ? pick('附带操作轨迹', 'Include recent actions') : t('同时保存操作轨迹')
   byId('trail-count').textContent = pick('（' + trailCount + ' 条记录）', ' (' + recordCount(trailCount) + ')')
   note.value = ''
   note.autofocus = saving
   byId('cancel-action').autofocus = !saving
   button.textContent = submit
-  button.className = saving ? 'primary' : 'danger'
+  button.className = saving || exporting ? 'primary' : 'danger'
   const { tabId, origin } = current
   byId('action-form').onsubmit = async event => {
     event.preventDefault()
     button.disabled = true
     try {
+      if (exporting) {
+        const includeTrail = byId('include-trail').checked
+        const events = payload.events.map(({ responseBody, trail, ...record }) => {
+          if (include.checked) record.responseBody = responseBody
+          if (includeTrail) record.trail = trail
+          return record
+        })
+        exportLiveReport(origin, payload.page, events)
+        dialog.close()
+        return
+      }
       if (saving) {
         payload.note = note.value.trim()
         payload.includeResponses = include.checked
@@ -772,13 +1162,24 @@ function confirmAction(title, detail, submit, payload) {
         await showHistory()
         byId('history-toggle').focus()
         feedback(t('已删除现场。'))
+      } else if (payload.type === 'disable-origin') {
+        await message(payload)
+        dialog.close()
+        await refresh()
+        feedback(pick('已停用 ' + new URL(payload.targetOrigin).host + ' 的采集。',
+          'Capture disabled for ' + new URL(payload.targetOrigin).host + '.'))
       } else {
         const result = await message({ tabId, origin, ...payload })
         dialog.close()
         await refresh()
         if (current.tabId === tabId && current.origin === origin) {
-          if (saving) feedback(pick('已保存 ' + payload.events.length + ' 条，可在「已保存」中查看。', 'Saved ' + recordCount(payload.events.length) + '. View them in Saved.'))
-          else if (payload.type === 'clear-events') feedback(pick('已清空 ' + result.count + ' 条记录。', 'Cleared ' + recordCount(result.count) + '.'))
+          if (saving) {
+            feedback(
+              pick('已保存 ' + payload.events.length + ' 条。', 'Saved ' + recordCount(payload.events.length) + '.'),
+              false,
+              result.id ? { label: t('立即查看'), onClick: () => void openSnapshot(result.id, true) } : null
+            )
+          } else if (payload.type === 'clear-events') feedback(pick('已清空 ' + result.count + ' 条记录。', 'Cleared ' + recordCount(result.count) + '.'))
           else feedback(pick('已' + submit + '。', 'Capture disabled for this site.'))
         }
       }
@@ -797,7 +1198,7 @@ function confirmRecords(saving) {
   // dialog closes, even if a busy page pushes older events out of the buffer.
   const events = current.events.filter(event => !page || event.page === page)
   if (!events.length) return
-  const hidden = events.length - events.filter(filters[liveView.type]).length
+  const hidden = events.length - events.filter(e => filters[liveView.type](e) && matchesQuery(e, liveView.query)).length
   const scope = page ? pick('页面 ', 'Page ') + page : pick('本标签页的本站全部页面', 'All pages on this site in this tab')
   const total = recordCount(events.length)
   const counts = [
@@ -825,6 +1226,19 @@ dialog.addEventListener('close', () => {
   byId('action-form').onsubmit = null
   byId('snapshot-note').value = ''
 })
+// On older Chromium, a click on the dialog padding also targets the dialog.
+if (!('closedBy' in dialog)) {
+  const outside = event => {
+    const box = dialog.getBoundingClientRect()
+    return event.clientX < box.left || event.clientX > box.right ||
+      event.clientY < box.top || event.clientY > box.bottom
+  }
+  let pressedOutside = false
+  dialog.addEventListener('pointerdown', event => { pressedOutside = outside(event) })
+  dialog.addEventListener('pointerup', event => {
+    if (pressedOutside && outside(event)) dialog.close()
+  })
+}
 byId('cancel-action').addEventListener('click', () => dialog.close())
 byId('save-snapshot').addEventListener('click', () => confirmRecords(true))
 byId('clear-events').addEventListener('click', () => confirmRecords(false))
@@ -846,7 +1260,8 @@ function relabelCards(view, state) {
     if (!old) continue
     const card = eventCard(event, old.querySelector('.record').open)
     for (const detail of old.querySelectorAll('.event-body details')) {
-      card.querySelector('.' + detail.className).open = detail.open
+      const next = card.querySelector('.' + detail.className)
+      if (next) next.open = detail.open
     }
     old.replaceWith(card)
     view.cards.set(event.id, card)

@@ -20,7 +20,7 @@
           <option value="en" lang="en">English</option>
         </select>
       </label>
-      <button type="button" id="settings-toggle" class="square" aria-label="站点设置" title="站点设置" aria-controls="site-settings" aria-expanded="false" hidden>
+      <button type="button" id="settings-toggle" class="square" aria-label="站点设置" title="站点设置" aria-controls="site-settings" aria-expanded="false">
         <svg class="icon" aria-hidden="true"><use href="icons/ui.svg#settings"/></svg>
       </button>
     </header>
@@ -29,26 +29,55 @@
         <div class="site-line">
           <span id="capture-status" class="status">读取中</span>
           <span id="site">正在读取标签页…</span>
+          <button type="button" id="trail-badge" class="pill" hidden></button>
           <button type="button" id="pause-capture" class="square" hidden></button>
         </div>
-        <p id="storage-warning" class="hint" role="status" hidden></p>
+        <div id="storage-warning" class="warning-bar" role="status" hidden>
+          <span id="storage-warning-text" class="hint"></span>
+          <button type="button" id="dismiss-warning" class="square" aria-label="关闭提示" title="关闭提示">
+            <svg class="icon" aria-hidden="true"><use href="icons/ui.svg#x"/></svg>
+          </button>
+        </div>
         <label class="trail-option" id="start-trail-option" hidden>
           <input type="checkbox" id="start-trail">
           <span>同时记录操作轨迹<small>仅记录页面路径和控件名称，不记录输入内容。保留最近 60 秒内的 20 步。</small></span>
         </label>
         <button type="button" class="primary" id="toggle-site" hidden>启用本站采集</button>
         <div id="site-settings" hidden>
-          <h2>本站采集</h2>
-          <p class="hint">自动采集本站的失败和慢请求，包含跨域接口。</p>
-          <label class="trail-option">
-            <input type="checkbox" id="enable-trail">
-            <span>记录本站操作轨迹<small>记录出错前 60 秒内的页面路径和控件名称，最多 20 步。不记录输入内容，关闭后停止记录新操作。</small></span>
-          </label>
-          <p class="hint">失败响应仅在本次会话中预览。保存现场时可选择附带正文。</p>
-          <button type="button" id="disable-site" class="danger">停用本站采集</button>
+          <div id="current-site-settings" hidden>
+            <h2>本站采集</h2>
+            <p class="hint">自动采集本站的失败和慢请求，包含跨域接口。</p>
+            <label class="trail-option">
+              <input type="checkbox" id="enable-trail">
+              <span>记录本站操作轨迹<small>记录出错前 60 秒内的页面路径和控件名称，最多 20 步。不记录输入内容，关闭后停止记录新操作。</small></span>
+            </label>
+            <p class="hint">失败响应仅在本次会话中预览。保存现场时可选择附带正文。</p>
+            <button type="button" id="disable-site" class="danger">停用本站采集</button>
+          </div>
+          <div id="global-settings">
+            <h2>全局设置</h2>
+            <label class="setting-row" for="slow-threshold">
+              <span>慢请求阈值</span>
+              <select id="slow-threshold">
+                <option value="1000">1 秒</option>
+                <option value="3000" selected>3 秒</option>
+                <option value="5000">5 秒</option>
+                <option value="10000">10 秒</option>
+              </select>
+            </label>
+            <details id="enabled-sites-group">
+              <summary>
+                <svg class="icon" aria-hidden="true"><use href="icons/ui.svg#chevron-right"/></svg>
+                已启用站点
+                <span id="enabled-sites-count" class="step-count"></span>
+              </summary>
+              <p class="hint" id="enabled-sites-empty" hidden>暂无已启用的站点。</p>
+              <ul id="enabled-sites-list"></ul>
+            </details>
+          </div>
         </div>
       </section>
-      <p id="feedback" role="status"></p>
+      <div id="feedback" role="status"></div>
       <section id="history" hidden>
         <h2>已保存现场</h2>
         <p class="hint">现场只保存在本机，7 天后自动删除。</p>
@@ -58,9 +87,25 @@
       <section id="snapshot" hidden>
         <div class="actions">
           <button id="back-to-history" type="button"><svg class="icon" aria-hidden="true"><use href="icons/ui.svg#arrow-left"/></svg>返回列表</button>
-          <button id="delete-snapshot" type="button" class="danger">删除现场</button>
+          <div class="snapshot-tools">
+            <button id="copy-report" type="button" class="square" title="复制当前筛选结果的报告" aria-label="复制当前筛选结果的报告"><svg class="icon" aria-hidden="true"><use href="icons/ui.svg#copy"/></svg></button>
+            <button id="export-snapshot" type="button" class="square" title="将当前筛选结果导出为 Markdown" aria-label="将当前筛选结果导出为 Markdown"><svg class="icon" aria-hidden="true"><use href="icons/ui.svg#download"/></svg></button>
+            <button id="delete-snapshot" type="button" class="danger">删除现场</button>
+          </div>
         </div>
-        <h2 id="snapshot-title"></h2>
+        <div class="snapshot-title-row">
+          <h2 id="snapshot-title"></h2>
+          <button id="edit-snapshot-note" type="button" class="square" title="编辑备注" aria-label="编辑备注">
+            <svg class="icon" aria-hidden="true"><use href="icons/ui.svg#pencil"/></svg>
+          </button>
+        </div>
+        <form id="note-edit-form" hidden>
+          <input id="note-edit-input" maxlength="100" autocomplete="off" placeholder="例如，订单保存失败" aria-label="备注（选填）">
+          <div class="actions">
+            <button type="button" id="cancel-note-edit" class="outline">取消</button>
+            <button type="submit" id="save-note-edit" class="primary">保存</button>
+          </div>
+        </form>
         <p class="hint" id="snapshot-source"></p>
         <p class="hint" id="snapshot-time"></p>
         <p class="hint" id="snapshot-env"></p>
@@ -73,12 +118,19 @@
             <select id="page-filter" name="page"></select>
             <svg class="icon" aria-hidden="true"><use href="icons/ui.svg#chevron-down"/></svg>
           </div>
+          <div class="search-box">
+            <svg class="icon" aria-hidden="true"><use href="icons/ui.svg#search"/></svg>
+            <input type="search" id="keyword-filter" placeholder="搜索路径、状态码、Trace ID 或报错…" aria-label="搜索记录" autocomplete="off">
+            <button type="button" id="clear-keyword" class="square" aria-label="清除搜索" title="清除搜索" hidden>
+              <svg class="icon" aria-hidden="true"><use href="icons/ui.svg#x"/></svg>
+            </button>
+          </div>
           <fieldset id="type-filter">
             <legend class="sr-only">记录类型</legend>
             <label><input type="radio" name="type" value="all" checked>全部<span>0</span></label>
             <label title="请求失败"><input type="radio" name="type" value="failure">失败<span>0</span></label>
             <label title="JS 异常"><input type="radio" name="type" value="error">异常<span>0</span></label>
-            <label title="耗时至少 3 秒"><input type="radio" name="type" value="slow">慢请求<span>0</span></label>
+            <label title="慢请求"><input type="radio" name="type" value="slow">慢请求<span>0</span></label>
             <label title="请求取消"><input type="radio" name="type" value="cancelled">取消<span>0</span></label>
           </fieldset>
         </search>
@@ -86,6 +138,7 @@
           <h2>现场记录</h2>
           <span id="count" role="status" class="sr-only"></span>
           <div id="record-actions" class="actions" hidden>
+            <button type="button" id="export-live" class="square" title="将当前筛选结果导出为 Markdown" aria-label="将当前筛选结果导出为 Markdown"><svg class="icon" aria-hidden="true"><use href="icons/ui.svg#download"/></svg></button>
             <button type="button" id="clear-events" class="square" title="清空记录" aria-label="清空记录"><svg class="icon" aria-hidden="true"><use href="icons/ui.svg#trash-2"/></svg></button>
             <button type="button" class="primary" id="save-snapshot"><svg class="icon" aria-hidden="true"><use href="icons/ui.svg#bookmark-plus"/></svg>保存现场</button>
           </div>
@@ -93,26 +146,30 @@
         <div id="empty" class="empty">
           <svg class="icon" aria-hidden="true"><use href="icons/ui.svg#activity"/></svg>
           <p id="empty-text">正在读取记录…</p>
-          <button type="button" id="show-all" hidden>查看全部记录</button>
+          <div class="empty-actions">
+            <button type="button" id="reload-tab" class="outline" hidden><svg class="icon" aria-hidden="true"><use href="icons/ui.svg#refresh-cw"/></svg>刷新当前页</button>
+            <button type="button" id="clear-search-btn" hidden>清除搜索</button>
+            <button type="button" id="show-all" hidden>查看全部记录</button>
+          </div>
         </div>
         <div id="events"></div>
       </section>
-      <dialog id="action-dialog" aria-labelledby="action-heading" aria-describedby="action-scope">
+      <dialog closedby="any" id="action-dialog" aria-labelledby="action-heading" aria-describedby="action-scope">
         <form id="action-form" method="dialog">
           <h2 id="action-heading"></h2>
           <p id="action-scope"></p>
           <div id="note-row" hidden>
             <label for="snapshot-note">备注（选填）</label>
             <input id="snapshot-note" name="note" maxlength="100" autocomplete="off" placeholder="例如，订单保存失败">
-            <label class="trail-option" id="save-trail-option" hidden>
-              <input type="checkbox" id="include-trail">
-              <span>同时保存操作轨迹<span id="trail-count"></span><small>包含出错前的页面路径和控件名称</small></span>
-            </label>
-            <label id="response-option" hidden>
-              <input type="checkbox" id="include-responses">
-              <span>同时保存响应正文<span id="response-count"></span><small>脱敏后仍可能包含业务信息</small></span>
-            </label>
           </div>
+          <label class="trail-option" id="save-trail-option" hidden>
+            <input type="checkbox" id="include-trail">
+            <span><span id="trail-choice"></span><span id="trail-count"></span><small>包含出错前的页面路径和控件名称</small></span>
+          </label>
+          <label id="response-option" hidden>
+            <input type="checkbox" id="include-responses">
+            <span><span id="response-choice"></span><span id="response-count"></span><small>脱敏后仍可能包含业务信息</small></span>
+          </label>
           <p id="action-error" role="alert"></p>
           <div class="actions">
             <button id="cancel-action" class="outline" type="button">取消</button>
