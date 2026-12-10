@@ -98,6 +98,9 @@ const english = {
   '未知': 'Unknown',
 
   // These strings can also come from an older snapshot or a worker message.
+  '临时存储空间不足，已移除响应正文': 'Response body removed to free session storage.',
+  '临时记录写入失败，部分错误可能未记录。': 'Could not save temporary records. Some errors may be missing.',
+  '本次会话存储空间不足，已清理部分旧响应正文或记录。': 'Session storage ran low. Some older response bodies or records were removed.',
   '响应正文超过 8 KiB': 'Response body exceeds 8 KiB.',
   '未获取到页面可读的响应正文': 'No response body was available to the page.',
   '响应正文为空': 'The response body is empty.',

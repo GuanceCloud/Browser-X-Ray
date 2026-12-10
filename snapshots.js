@@ -1,3 +1,5 @@
+import { redactText } from './responses.js'
+
 // Keep saved incidents in extension-local IndexedDB. Live tab events stay in storage.session.
 const retention = 7 * 24 * 60 * 60 * 1000
 let database
@@ -71,6 +73,18 @@ export async function getSnapshot(id) {
   const snapshot = await transaction('readonly', store => store.get(id))
   if (!snapshot || snapshot.createdAt <= Date.now() - retention) {
     throw new Error('该现场已过期或已删除。')
+  }
+  // Older snapshots can contain credentials in exception messages or XML.
+  // Protect the displayed copy without rewriting the user's stored snapshot.
+  for (const event of snapshot.events) {
+    if (event.kind === 'error') {
+      event.message = redactText(event.message)
+      event.stack = redactText(event.stack || '')
+    }
+    if (/^\s*</.test(event.responseBody || '')) {
+      delete event.responseBody
+      event.responseReason = '仅预览文本和 JSON 响应'
+    }
   }
   return snapshot
 }

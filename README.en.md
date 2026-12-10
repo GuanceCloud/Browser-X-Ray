@@ -21,7 +21,7 @@ For browser-specific instructions, see the [Chrome installation guide](https://d
 
 Click the globe at the top of the panel. **Browser default** (跟随浏览器) uses Simplified Chinese when the browser's interface language is Chinese and English otherwise. Choose **简体中文** or **English** to switch immediately without refreshing the page. Your choice is saved locally for all sites. Select **Browser default** to follow the browser again.
 
-Switching languages updates the panel, including labels on existing records and newly copied summaries. Original error messages, control names, notes, and response bodies stay in their original language.
+Switching languages updates the panel, including labels on existing records and newly copied summaries. It does not translate the site's error messages, control names, response bodies, or your notes.
 
 ## Investigate your first error
 
@@ -63,12 +63,16 @@ Action recording is off by default. If capture is already enabled, open **Site s
 
 - Each failed request or JavaScript error can include up to **20 actions from the previous 60 seconds**. For requests, the cutoff is when the request started. For errors, it is when the error occurred. Actions taken while waiting for a response are excluded from that request's history.
 - The extension records navigation, clicks, typing, selections, and switches between tabs within the page. It groups continuous typing and rapid repeated clicks. It records control names and omits typed values, selected values, and URL query strings. It skips sensitive fields such as passwords and verification codes, as well as rich-text editors.
-- The extension looks for `data-guance-action-name` on the control or an ancestor, then checks labels, button text, accessible names, and icon hints. If a name appears sensitive, it may keep only the verb or use a numbered label such as **Button #1**. Developers can give icon-only buttons a stable name such as `data-guance-action-name="Save order"`.
+- The extension first looks for a fixed name on the control or an ancestor, such as `data-guance-action-name="Save order"`. Keep user input, personal names, and business identifiers out of this attribute.
+- If no usable fixed name is available, the extension checks labels, button text, accessible names, and icon hints for familiar control names. For dynamic text, it may keep only the verb, such as **Save**, or use a label such as **Button #1**. It numbers recognized custom dropdowns and options to avoid recording the selected text.
 - Turning off action recording clears the rolling history. Actions already attached to a record stay with that record. Successful slow requests and canceled requests have no action history.
 
 ### Response bodies
 
-The extension can preview HTTP 4xx and 5xx responses from Fetch or XMLHttpRequest calls made by the top-level page when the page can read the response. It uses a response copy or the existing result without resending the request. It skips bodies larger than **8 KiB**, binary data, and concurrent responses it cannot match to a single request. Network errors, cancellations, and browser restrictions can also prevent a preview.
+The extension can preview HTTP 4xx and 5xx responses from Fetch or XMLHttpRequest calls made by the top-level page when the page can read the response. It uses a response copy or the existing result without resending the request.
+
+- Previews are limited to text and JSON. The extension skips bodies larger than **8 KiB**, binary data, XML and other markup, and concurrent responses it cannot match to a single request.
+- If a site adds custom methods such as `abort()` to the Promise returned by Fetch, the extension leaves the original return value intact and skips the preview. Network errors, cancellations, and browser restrictions can also prevent a preview.
 
 ## Copy, save, and clear records
 
@@ -86,11 +90,13 @@ The extension can preview HTTP 4xx and 5xx responses from Fetch or XMLHttpReques
 ## Permissions and privacy
 
 - **Website access.** The extension requests HTTP and HTTPS access so it can capture cross-origin API calls. You enable capture separately for each origin. Changing the scheme, host, or port creates a different origin. Cross-origin Fetch and XHR calls from the top-level page are included automatically. Restricting site access in your browser can leave gaps in capture.
-- **Live records.** Each tab keeps up to 100 recent records in the browser session. Closing the tab, restarting the browser, or reloading the extension clears them.
+- **Live records.** Each tab keeps up to 100 recent records. Closing the tab, restarting the browser, or reloading the extension clears them.
+- **Session storage.** When the storage shared by all tabs fills up, the extension removes older response bodies first, then the oldest live records if needed. The panel displays a notice when this happens. If it reports a write failure, some errors may be missing. Saved snapshots are unaffected.
 - **Saved snapshots.** Snapshots are stored locally in IndexedDB. They expire after seven days and are cleaned up periodically. The extension does not automatically upload snapshots or store request bodies or complete sets of request headers. Recorded request URLs contain only the origin and path.
-- **Before sharing.** Response previews try to hide common passwords, tokens, cookies, and keys. Review paths, control names, response bodies, error messages, stack traces, and notes for sensitive information before sharing them.
+- **Sensitive data.** Before storing live records, the extension tries to hide common passwords, tokens, cookies, and keys in response previews, JavaScript error messages, and stack traces. When you open an older snapshot, the panel applies the same error redaction and hides bodies that look like markup in the displayed copy. The stored snapshot stays unchanged. To remove it before it expires, delete it under **Saved**.
+- **Before sharing.** Paths, control names, response bodies, error messages, stack traces, and notes may still contain sensitive information. Review them before sharing.
 
-## Run the local demo and build a ZIP
+## Run the demo, test, and build a ZIP
 
 The release ZIP contains only the extension. To run the demo, install Node.js, clone the repository, and start the server from the repository root.
 
@@ -108,5 +114,17 @@ Open the [local demo](http://127.0.0.1:4173) and enable capture and recent actio
 | Click **校验订单** (Validate order). | An XHR request returns HTTP 422. Expand the response body to read the text error. |
 | Click **发起慢请求** (Start slow request), immediately click **切换页面路径** (Change page path), then click **触发独立 JS 异常** (Trigger a JS error). | After about three seconds, select **All pages**. The slow request appears under the original page and the JS error under the new one. |
 | Click **取消请求** (Cancel request). | The request appears under **Canceled**. |
+
+### Run the regression tests
+
+Use Node.js 24 and run these commands from the repository root. Browser tests use an isolated temporary profile. You can skip the second command if you set the `CHROME_PATH` environment variable to the full path of a local Chrome or Chromium executable.
+
+```sh
+npm ci
+npx playwright install chromium
+npm test
+```
+
+### Install from source and build a ZIP
 
 To install from source, load the repository root as an unpacked extension. No build is required. To package it on macOS or Linux, run `./scripts/package.sh`. This creates `dist/Browser-X-Ray.zip` and its SHA-256 checksum using `zip`, `unzip`, and either `shasum` or `sha256sum`.

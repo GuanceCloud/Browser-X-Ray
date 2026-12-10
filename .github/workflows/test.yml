@@ -1,0 +1,32 @@
+name: Test extension
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npx playwright install --with-deps chromium
+      - name: Build and extract the installable extension
+        run: |
+          npm run package
+          cd dist
+          sha256sum --check Browser-X-Ray.zip.sha256
+          unzip -q Browser-X-Ray.zip -d "$RUNNER_TEMP/xray"
+      - name: Test the packaged extension
+        run: XRAY_EXTENSION="$RUNNER_TEMP/xray" npm test

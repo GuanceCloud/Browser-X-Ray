@@ -1,5 +1,6 @@
+import { saveEvents } from './session.js'
 import { registerNetwork } from './network.js'
-import { configureResponses, readResponse } from './responses.js'
+import { configureResponses, readResponse, requestPage, redactText } from './responses.js'
 import { saveSnapshot, listSnapshots, getSnapshot, deleteSnapshot, expireSnapshots } from './snapshots.js'
 import { restoreTrails, rememberStep, trailAt, forgetTrails, expireTrails } from './trails.js'
 
@@ -11,6 +12,7 @@ const scriptFiles = [
 ]
 
 let sites, controls, enabledAt, trailSites
+let writeFailed = false
 const ready = Promise.all([
   chrome.storage.local.get({ sites: {}, trailSites: {} }),
   chrome.storage.session.get({ controls: {}, enabledAt: {} }),
@@ -76,7 +78,10 @@ async function setTrail(origin, enabled) {
   else delete next[origin]
   await chrome.storage.local.set({ trailSites: next })
   trailSites = next
-  if (!enabled) await forgetTrails(null, origin)
+  if (!enabled) {
+    await forgetTrails(null, origin)
+    await clearPending({ origin, trailOnly: true })
+  }
   const tabs = await chrome.tabs.query({ url: hostPattern(origin) })
   for (const tab of tabs) {
     if (siteOf(tab.url) !== origin) continue
@@ -105,13 +110,21 @@ async function appendEvent(tabId, event, origin) {
       const steps = trailAt(tabId, origin, at, pinned)
       if (steps.length) record.trail = steps
     }
-    const events = [{ ...record, origin, id: crypto.randomUUID() }, ...previous]
+    const id = crypto.randomUUID()
+    const events = [{ ...record, origin, id }, ...previous]
     events.sort((a, b) => b.timestamp - a.timestamp)
-    await chrome.storage.session.set({ [key]: events.slice(0, eventLimit) })
+    try {
+      await saveEvents(key, events.slice(0, eventLimit), id)
+      writeFailed = false
+    } catch (error) {
+      writeFailed = true
+      void chrome.runtime.sendMessage({ type: 'storage-warning' }).catch(() => {})
+      throw error
+    }
   })
 }
 
-registerNetwork({
+const clearPending = registerNetwork({
   appendEvent,
   async isEnabled(origin) {
     await ready
@@ -119,9 +132,11 @@ registerNetwork({
   },
   async getRequestContext(details, origin) {
     if (controls[details.tabId]?.[origin]?.paused) return null
-    const address = details.type === 'main_frame' ? details.url : (await chrome.tabs.get(details.tabId)).url
+    const [{ url: address }, page] = await Promise.all([
+      details.type === 'main_frame' ? details : chrome.tabs.get(details.tabId), requestPage(details)
+    ])
     if (siteOf(address) !== origin) return null
-    const context = pageContext(address)
+    const context = page ? { page } : pageContext(address)
     if (tracing(details.tabId, origin)) {
       await lastWrite
       const steps = trailAt(details.tabId, origin, Math.floor(details.timeStamp))
@@ -191,6 +206,7 @@ async function clearSiteEvents(origins) {
     else await chrome.storage.session.remove(key)
   }
   for (const origin of origins) {
+    await clearPending({ origin })
     delete enabledAt[origin]
     delete trailSites[origin]
     await forgetTrails(null, origin)
@@ -238,9 +254,11 @@ async function panelMessage(message) {
   const control = controls[tab.id]?.[origin] ?? {}
   const key = tabPrefix + tab.id
   if (message.type === 'panel-state') {
-    const events = enabled ? (await chrome.storage.session.get(key))[key] ?? [] : []
+    const session = enabled ? await chrome.storage.session.get([key, 'storageWarning']) : {}
+    const events = session[key] ?? []
     return {
       ok: true, origin, enabled, paused: Boolean(control.paused), trailEnabled: !!trailSites[origin],
+      storageWarning: session.storageWarning, writeFailed,
       ...(origin && pageContext(tab.url)),
       events: events.filter(e => e.origin === origin)
     }
@@ -257,6 +275,7 @@ async function panelMessage(message) {
   } else if (message.type === 'set-paused' && typeof message.paused === 'boolean') {
     if (Boolean(control.paused) !== message.paused) {
       await updateControls(tab.id, origin, { paused: message.paused, since: Date.now() })
+      if (message.paused) await clearPending({ tabId: tab.id, origin })
       await visit(tab.id, tab.url)
       await refreshResponses(tab.id)
     }
@@ -291,6 +310,7 @@ async function panelMessage(message) {
       ? { paused: control.paused, since: openedAt }
       : { ...control, cleared: { ...control.cleared, [page]: openedAt } }
     await updateControls(tab.id, origin, cleared, { [key]: remaining })
+    await clearPending({ tabId: tab.id, origin, page, before: openedAt })
     if (page === null || page === pageContext(tab.url).page) await forgetTrails(tab.id, origin, openedAt)
     return { ok: true, count: events.length - remaining.length }
   } else {
@@ -331,7 +351,7 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
     result = appendEvent(sender.tab.id, {
       ...pageContext(siteOf(message.pageUrl) === origin ? message.pageUrl : sender.url),
       kind: 'error', timestamp: e.timestamp, errorType: e.errorType,
-      message: e.message.slice(0, 1000), stack: e.stack.slice(0, 8000),
+      message: redactText(e.message.slice(0, 1000)), stack: redactText(e.stack.slice(0, 8000)),
       ...(tagged && { traceId: e.traceId, traceSource: e.traceSource })
     }, origin).then(() => ({ ok: true }))
   } else if (sender.url === chrome.runtime.getURL('panel.html')) {
@@ -349,6 +369,7 @@ chrome.tabs.onUpdated.addListener((tabId, change) => {
 
 chrome.tabs.onRemoved.addListener(tabId => {
   void serialize(async () => {
+    await clearPending({ tabId })
     await forgetTrails(tabId)
     await chrome.storage.session.remove(tabPrefix + tabId)
     if (controls[tabId]) {

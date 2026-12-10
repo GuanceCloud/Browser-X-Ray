@@ -9,7 +9,7 @@ rm -f "dist/$archive" "dist/$archive.sha256"
 zip -q -X "dist/$archive" \
   manifest.json panel.html panel.css panel.js i18n.js \
   _locales/en/messages.json _locales/zh_CN/messages.json _locales/zh_TW/messages.json \
-  worker.js network.js snapshots.js trails.js \
+  worker.js network.js session.js snapshots.js trails.js \
   errors-bridge.js errors-main.js responses.js responses-main.js trail-content.js \
   icons/ui.svg icons/xray-16.png icons/xray-32.png icons/xray-48.png icons/xray-128.png
 

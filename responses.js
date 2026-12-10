@@ -31,10 +31,12 @@ export function redactText(text) {
   return result + plain.slice(offset)
 }
 
-function sanitize(body) {
+export function sanitize(body) {
   if (typeof body !== 'string' || !body.trim()) return { responseReason: '响应正文为空' }
   if (body.length > limit || encoder.encode(body).byteLength > limit) return { responseReason: tooLarge }
-  if (/[\x00-\x08\x0b\x0c\x0e-\x1f]/.test(body)) return { responseReason: '仅预览文本和 JSON 响应' }
+  // A server can return XML even with a missing or incorrect Content-Type.
+  // Plain-text key/value redaction cannot safely bound values in markup.
+  if (/^\s*</.test(body) || /[\x00-\x08\x0b\x0c\x0e-\x1f]/.test(body)) return { responseReason: '仅预览文本和 JSON 响应' }
   let responseBody
   if (/^\s*[{[]/.test(body)) {
     try {
@@ -66,11 +68,25 @@ export async function configureResponses(tabId, documentId, enabled) {
   await callPage(tabId, documentId, { enabled })
 }
 
+export async function requestPage(details) {
+  if (details.type !== 'xmlhttprequest' || details.frameId !== 0 || !details.documentId) return
+  try {
+    const source = await callPage(details.tabId, details.documentId, {
+      contextOnly: true, requestId: details.requestId, url: details.url.split('#')[0], method: details.method, start: details.timeStamp
+    })
+    // Only accept a relative route from the page hook. Never trust its origin.
+    if (typeof source?.page === 'string' && source.page.startsWith('/') &&
+        !/[?\x00-\x1f]/.test(source.page)) return source.page.slice(0, 2048)
+  } catch {
+    // The frame can disappear before the hook answers.
+  }
+}
+
 export async function readResponse(details, startedAt) {
   if (!details.documentId || !startedAt) return { responseReason: unavailable }
   try {
     const preview = await callPage(details.tabId, details.documentId, {
-      url: details.url.split('#')[0], method: details.method, status: details.statusCode, start: startedAt
+      requestId: details.requestId, url: details.url.split('#')[0], method: details.method, status: details.statusCode, start: startedAt
     })
     if (typeof preview?.body === 'string') return sanitize(preview.body)
     if (['响应正文为空', tooLarge, '仅预览文本和 JSON 响应', '无法读取响应正文',

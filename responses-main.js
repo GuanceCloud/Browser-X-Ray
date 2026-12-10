@@ -2,8 +2,8 @@
 // per-document ID. Neither the response nor its URL is broadcast on the DOM.
 (() => {
   const key = Symbol.for('browser-x-ray.responses')
-  if (window !== window.top || window[key]?.automatic) return
-  // A 0.3.0 hook can survive an extension update in an already-open document.
+  if (window !== window.top || window[key]?.capturesPage) return
+  // A previous hook can survive an extension update in an already-open document.
   // Restore the page's original methods before installing the new hook.
   if (window[key]) window.dispatchEvent(new Event('browser-x-ray:stop-capture'))
   const maxBytes = 8192
@@ -16,8 +16,30 @@
   const originalSend = proto.send
   const xhrRequests = new WeakMap()
   const active = new Set()
+  const starts = []
+  const matchWindow = 1500
+  let expiry
   let documentId
   let enabled
+
+  // The worker may ask after a synchronous XHR or a fast response has already
+  // completed. Store only short-lived entry metadata, never the response here.
+  function rememberStart({ method, url, start }) {
+    const route = /^#!?\/[^?#]*/.exec(location.hash)?.[0] ?? ''
+    const page = (location.pathname + route).slice(0, 2048)
+    while (starts.length && (starts.length >= 128 || start - starts[0].start >= matchWindow)) starts.shift()
+    const entry = { method, url, start, page }
+    starts.push(entry)
+    clearTimeout(expiry)
+    expiry = setTimeout(() => { starts.length = 0 }, matchWindow)
+    return entry
+  }
+
+  function reset() {
+    clearTimeout(expiry)
+    starts.length = 0
+    for (const request of active) discard(request)
+  }
 
   function begin(method, address) {
     const url = new URL(address, document.baseURI)
@@ -27,6 +49,7 @@
     const request = {
       method: method.toUpperCase(), url: url.href, start: Date.now()
     }
+    request.entry = rememberStart(request)
     for (const other of active) {
       if (other.method === request.method && other.url === request.url && !other.done) {
         other.ambiguous = request.ambiguous = true
@@ -56,9 +79,11 @@
     })
     request.status = status
     const type = (header('content-type') || '').split(';')[0].trim().toLowerCase()
+    const text = type.startsWith('text/') && !/[/+]xml$/.test(type)
+    const json = /^application\/(?:[\w.-]+\+)?json$/.test(type)
     let preview
     if (request.ambiguous) preview = { reason: '同一接口存在并发请求，无法唯一匹配响应' }
-    else if (type && !/^(text\/|application\/(?:[\w.-]+\+)?(?:json|xml)$)/.test(type)) preview = { reason: notText }
+    else if (type && !text && !json) preview = { reason: notText }
     else if (Number(header('content-length')) > maxBytes) preview = { reason: tooLarge }
     else preview = read(response, request)
     request.resolve(preview)
@@ -118,6 +143,17 @@
       throw error
     }
     if (!request) return result
+    // A fetch wrapper may return a custom thenable or add methods like abort().
+    // Chaining would lose them. Observing a rejection on the side would also
+    // suppress the page's unhandledrejection, so leave that result untouched.
+    let plain = false
+    try {
+      plain = Object.getPrototypeOf(result) === Promise.prototype && !Reflect.ownKeys(result).length
+    } catch {}
+    if (!plain) {
+      discard(request)
+      return result
+    }
     return result.then(response => {
       try {
         inspect(request, response, response.status, response.url, name => response.headers.get(name), readFetch)
@@ -166,13 +202,25 @@
     if (typeof options.enabled === 'boolean') {
       documentId = id
       enabled = options.enabled
-      if (!enabled) for (const request of active) discard(request)
+      if (!enabled) reset()
       return
     }
-    if (!documentId) return
-    const matches = [...active].filter(r =>
-      r.url === options.url && r.method === options.method &&
-      (!r.status || r.status === options.status) && Math.abs(r.start - options.start) < 1500)
+    const sameCall = r => r.url === options.url && r.method === options.method &&
+      Math.abs(r.start - options.start) < matchWindow
+    if (options.contextOnly === true) {
+      // Bind a page invocation to at most one browser request. An unclaimed
+      // native call must not pick up a previous response after a burst.
+      const candidates = starts.filter(r => sameCall(r) && r.requestId === undefined)
+      if (candidates.length !== 1) {
+        for (const entry of candidates) entry.requestId = null
+        return
+      }
+      candidates[0].requestId = options.requestId
+      return { page: candidates[0].page }
+    }
+    if (!documentId || !options.requestId) return
+    const matches = [...active].filter(r => r.entry.requestId === options.requestId &&
+      sameCall(r) && (!r.status || r.status === options.status))
     if (!matches.length) return
     if (matches.length > 1) return { reason: '同一接口存在并发请求，无法唯一匹配响应' }
     const [request] = matches
@@ -183,12 +231,13 @@
     return result
   }
   window[key].automatic = true
+  window[key].capturesPage = true
   window.fetch = fetch
   proto.open = open
   proto.send = send
   window.addEventListener('browser-x-ray:stop-capture', () => {
     enabled = false
-    for (const request of active) discard(request)
+    reset()
     if (window.fetch === fetch) window.fetch = originalFetch
     if (proto.open === open) proto.open = originalOpen
     if (proto.send === send) proto.send = originalSend

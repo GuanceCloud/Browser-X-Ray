@@ -1,0 +1,12 @@
+{
+  "name": "browser-x-ray",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --test tests/*.mjs",
+    "package": "./scripts/package.sh"
+  },
+  "devDependencies": {
+    "playwright": "1.65.2"
+  }
+}

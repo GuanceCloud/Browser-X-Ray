@@ -34,7 +34,9 @@ export function registerNetwork({ isEnabled, getRequestContext, getResponse, app
   const tasks = new Map();
   let saved = '[]';
   let timer;
-  let saving = false;
+  // Full URLs are needed to distinguish concurrent calls, but must never
+  // become part of the session checkpoint.
+  const active = new Map();
 
   // Restore before consuming any event, including the one that woke the worker.
   const ready = chrome.storage.session.get(pendingKey).then(result => {
@@ -43,29 +45,49 @@ export function registerNetwork({ isEnabled, getRequestContext, getResponse, app
     saved = JSON.stringify(entries);
   }).catch(() => console.warn('Browser X-Ray 无法恢复进行中的请求'));
 
-  function scheduleSave() {
-    if (timer !== undefined || saving) return;
-    // Coalesce bursts. Short-lived requests normally finish before this runs,
-    // while the start page and timing survive the worker's idle shutdown.
-    timer = setTimeout(async () => {
-      timer = undefined;
-      const entries = [...pending];
+  let writes = ready;
+  function flush() {
+    clearTimeout(timer);
+    timer = undefined;
+    writes = writes.then(async () => {
+      const entries = [...pending].filter(([, request]) => request === null || request.context);
       const snapshot = JSON.stringify(entries);
       if (snapshot === saved) return;
-      saving = true;
-      try {
-        await chrome.storage.session.set({ [pendingKey]: entries });
-        saved = snapshot;
-      } catch {
-        console.warn('Browser X-Ray 无法暂存进行中的请求');
-      } finally {
-        saving = false;
-        if (JSON.stringify([...pending]) !== snapshot) scheduleSave();
+      if (entries.length) await chrome.storage.session.set({ [pendingKey]: entries });
+      else await chrome.storage.session.remove(pendingKey);
+      saved = snapshot;
+    }).catch(() => console.warn('Browser X-Ray 无法暂存进行中的请求'));
+    return writes;
+  }
+
+  function scheduleSave() {
+    // Short requests normally finish before the worker needs a checkpoint.
+    if (timer === undefined) timer = setTimeout(flush, 5000);
+  }
+
+  async function clearPending({ tabId, origin, page, before = Infinity, trailOnly = false }) {
+    await ready;
+    for (const [id, request] of pending) {
+      if (!request || (tabId != null && request.tabId !== tabId) ||
+          (origin && request.origin !== origin) || request.startedAt >= before) continue;
+      if (page != null && request.context && request.context.page !== page) continue;
+      if (trailOnly) {
+        if (request.context) delete request.context.trail;
+        else request.skipTrail = true;
+      } else if (page != null && !request.context) {
+        // Resolve the original route before deciding whether this clear applies.
+        (request.clearedPages ??= new Set()).add(page);
+      } else {
+        active.delete(id);
+        pending.set(id, null);
       }
-    }, 5000);
+    }
+    // Do not let an already scheduled write restore a discarded trail.
+    await flush();
   }
 
   function forget(id) {
+    active.delete(id);
     if (pending.delete(id)) scheduleSave();
   }
 
@@ -90,21 +112,39 @@ export function registerNetwork({ isEnabled, getRequestContext, getResponse, app
     return getRequestContext(details, origin);
   }
 
+  async function start(details, contextAtStart, trace) {
+    const { requestId: id, tabId } = details;
+    const previous = pending.get(id);
+    if (previous === null) return;
+    const entry = { tabId, origin: pageOrigin(details), startedAt: previous?.startedAt ?? details.timeStamp };
+    // Register before awaiting the page so pause/clear can cancel this lookup.
+    remember(id, entry);
+    const context = await contextAtStart;
+    if (pending.get(id) !== entry) return;
+    const source = details.type === 'main_frame' ? context : previous?.context ?? context;
+    if (!context || entry.clearedPages?.has(source.page)) {
+      active.delete(id);
+      return remember(id, null);
+    }
+    if (entry.skipTrail) delete source.trail;
+    remember(id, { tabId, origin: entry.origin, startedAt: entry.startedAt, context: source, trace });
+  }
+
   function onBeforeRequest(details) {
     const id = details.requestId;
-    // Start resolving the page immediately, even during worker restoration.
+    if (details.type === 'xmlhttprequest' && details.frameId === 0 && details.documentId) {
+      const key = [details.documentId, details.method, details.url.split('#')[0]].join(' ');
+      const match = { key, ambiguous: false };
+      // Native fetch references cached before injection bypass the page hook.
+      // The browser sees both calls, so never pair either one by timing alone.
+      for (const other of active.values()) {
+        if (other.key === key) match.ambiguous = other.ambiguous = true;
+      }
+      active.set(id, match);
+      if (active.size > maxPending) active.delete(active.keys().next().value);
+    }
     const contextAtStart = contextFor(details).catch(() => null);
-    inOrder(id, async () => {
-      // null marks a request that began outside capture (including while paused).
-      // A late completion must not move it into a subsequent capture.
-      const previous = pending.get(id);
-      const context = await contextAtStart;
-      if (!context || previous === null) return remember(id, null);
-      remember(id, {
-        startedAt: previous?.startedAt ?? details.timeStamp,
-        context: details.type === 'main_frame' ? context : previous?.context ?? context
-      });
-    });
+    inOrder(id, () => start(details, contextAtStart));
   }
 
   function updateTrace(details, trace) {
@@ -114,8 +154,7 @@ export function registerNetwork({ isEnabled, getRequestContext, getResponse, app
       if (request === null || (!trace && !request?.trace)) return;
       if (request) return remember(id, { ...request, trace });
       // The listener can be enabled midway through a request.
-      const context = await contextFor(details);
-      remember(id, context ? { context, trace } : null);
+      await start(details, contextFor(details).catch(() => null), trace);
     });
   }
 
@@ -133,7 +172,7 @@ export function registerNetwork({ isEnabled, getRequestContext, getResponse, app
     updateTrace(details, undefined);
   }
 
-  async function finish(details, failed) {
+  async function finish(details, failed, match) {
     const request = pending.get(details.requestId);
     forget(details.requestId);
     if (request === null) return;
@@ -144,9 +183,13 @@ export function registerNetwork({ isEnabled, getRequestContext, getResponse, app
     const url = new URL(details.url);
     const context = request?.context ?? await contextFor(details);
     if (!origin || !context) return;
-    const preview = details.type === 'xmlhttprequest' && details.frameId === 0 && !details.error &&
-      details.statusCode >= 400 && details.statusCode < 600
-      ? await getResponse(details, origin, request?.startedAt) : undefined;
+    let preview;
+    if (details.type === 'xmlhttprequest' && details.frameId === 0 && !details.error &&
+      details.statusCode >= 400 && details.statusCode < 600) {
+      if (!match) preview = { responseReason: '未获取到页面可读的响应正文' };
+      else if (match.ambiguous) preview = { responseReason: '同一接口存在并发请求，无法唯一匹配响应' };
+      else preview = await getResponse(details, origin, request?.startedAt);
+    }
     await appendEvent(details.tabId, {
       ...context,
       ...preview,
@@ -162,7 +205,9 @@ export function registerNetwork({ isEnabled, getRequestContext, getResponse, app
   }
 
   function complete(details, failed) {
-    inOrder(details.requestId, () => finish(details, failed));
+    const match = active.get(details.requestId);
+    active.delete(details.requestId);
+    inOrder(details.requestId, () => finish(details, failed, match));
   }
 
   const listeners = [
@@ -184,13 +229,14 @@ export function registerNetwork({ isEnabled, getRequestContext, getResponse, app
       const id = details.requestId;
       if (!origin || (!api && origin !== new URL(details.url).origin)) {
         // A redirect can leave the monitored site while keeping the request ID.
-        if (pending.has(id) || tasks.has(id)) inOrder(id, () => forget(id));
+        if (pending.has(id) || tasks.has(id) || active.has(id)) inOrder(id, () => forget(id));
         return;
       }
       void isEnabled(origin).then(enabled => {
         if (enabled) listener(details);
-        else if (pending.has(id) || tasks.has(id)) inOrder(id, () => forget(id));
+        else if (pending.has(id) || tasks.has(id) || active.has(id)) inOrder(id, () => forget(id));
       });
     }, filter, options);
   }
+  return clearPending;
 }
