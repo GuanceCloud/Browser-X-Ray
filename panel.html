@@ -49,7 +49,7 @@
             <p class="hint">自动采集本站的失败和慢请求，包含跨域接口。</p>
             <label class="trail-option">
               <input type="checkbox" id="enable-trail">
-              <span>记录本站操作轨迹<small>记录出错前 60 秒内的页面路径和控件名称，最多 20 步。不记录输入内容，关闭后停止记录新操作。</small></span>
+              <span>记录本站操作轨迹<small>记录请求或异常前 60 秒内的页面路径和控件名称，最多 20 步。轨迹不记录输入值。</small></span>
             </label>
             <p class="hint">失败响应仅在本次会话中预览。保存现场时可选择附带正文。</p>
             <button type="button" id="disable-site" class="danger">停用本站采集</button>
@@ -76,6 +76,14 @@
             </details>
           </div>
         </div>
+        <div id="mode-tabs" role="tablist" aria-label="记录视图" hidden>
+          <button type="button" role="tab" id="incidents-tab" aria-controls="events" aria-selected="true">
+            <svg class="icon" aria-hidden="true"><use href="icons/ui.svg#activity"/></svg>现场记录
+          </button>
+          <button type="button" role="tab" id="recall-tab" aria-controls="recall-events" aria-selected="false" tabindex="-1">
+            <svg class="icon" aria-hidden="true"><use href="icons/ui.svg#history"/></svg>请求回溯
+          </button>
+        </div>
       </section>
       <div id="feedback" role="status"></div>
       <section id="history" hidden>
@@ -95,6 +103,7 @@
         </div>
         <div class="snapshot-title-row">
           <h2 id="snapshot-title"></h2>
+          <span id="snapshot-tag" class="site-tag" hidden>回溯</span>
           <button id="edit-snapshot-note" type="button" class="square" title="编辑备注" aria-label="编辑备注">
             <svg class="icon" aria-hidden="true"><use href="icons/ui.svg#pencil"/></svg>
           </button>
@@ -111,6 +120,35 @@
         <p class="hint" id="snapshot-env"></p>
       </section>
       <section id="records">
+        <div id="recall-intro" hidden>
+          <h2>回看最近的接口响应</h2>
+          <p class="hint">开启后，即使关闭侧栏，也能查看本站 Fetch 和 XHR 请求，包括成功响应。仅保留开启后的记录。</p>
+          <p class="recall-limits">最近 10 分钟 · 每个标签页最多 200 条</p>
+          <p class="hint">请求体最多 16 KiB，响应正文最多 64 KiB。仅在本机临时保留，脱敏后仍可能含业务信息。</p>
+          <label class="trail-option" id="recall-trail-row">
+            <input type="checkbox" id="recall-trail-option">
+            <span>同时开启操作轨迹<small>按时间关联请求前的点击、输入和页面切换。轨迹不记录输入值，接口正文可能包含这些值。</small></span>
+          </label>
+          <label class="trail-option">
+            <input type="checkbox" id="recall-query-option">
+            <span>记录 URL 查询参数<small>参数可能包含业务数据。不采集 Cookie 和认证头。</small></span>
+          </label>
+          <button type="button" class="primary" id="enable-recall">开启本站请求回溯</button>
+        </div>
+        <div id="recall-controls" hidden>
+          <details id="recall-options">
+            <summary><svg class="icon" aria-hidden="true"><use href="icons/ui.svg#chevron-right"/></svg>回溯设置<span class="hint">10 分钟 · 最多 200 条</span></summary>
+            <p class="hint">仅预览文本、JSON 和 URL 编码的请求表单。请求体最多 16 KiB，响应正文最多 64 KiB，空间不足时提前清理。</p>
+            <label class="trail-option"><input id="recall-query" type="checkbox"><span>记录 URL 查询参数<small>仅影响新请求。参数可能包含业务数据。</small></span></label>
+            <button id="disable-recall" class="danger" type="button">关闭本站请求回溯</button>
+          </details>
+          <div id="recall-pressure" class="warning-bar" role="status" hidden>
+            <span class="hint">临时空间不足，部分请求未收录。</span>
+            <button type="button" id="dismiss-recall-pressure" class="square" aria-label="关闭提示" title="关闭提示">
+              <svg class="icon" aria-hidden="true"><use href="icons/ui.svg#x"/></svg>
+            </button>
+          </div>
+        </div>
         <search id="filters" hidden>
           <div class="picker">
             <label for="page-filter" class="sr-only">页面</label>
@@ -125,10 +163,12 @@
               <svg class="icon" aria-hidden="true"><use href="icons/ui.svg#x"/></svg>
             </button>
           </div>
+          <button type="button" id="recall-window" hidden></button>
           <fieldset id="type-filter">
             <legend class="sr-only">记录类型</legend>
             <label><input type="radio" name="type" value="all" checked>全部<span>0</span></label>
             <label title="请求失败"><input type="radio" name="type" value="failure">失败<span>0</span></label>
+            <label id="success-filter" hidden><input type="radio" name="type" value="success">成功<span>0</span></label>
             <label title="JS 异常"><input type="radio" name="type" value="error">异常<span>0</span></label>
             <label title="慢请求"><input type="radio" name="type" value="slow">慢请求<span>0</span></label>
             <label title="请求取消"><input type="radio" name="type" value="cancelled">取消<span>0</span></label>
@@ -148,11 +188,13 @@
           <p id="empty-text">正在读取记录…</p>
           <div class="empty-actions">
             <button type="button" id="reload-tab" class="outline" hidden><svg class="icon" aria-hidden="true"><use href="icons/ui.svg#refresh-cw"/></svg>刷新当前页</button>
+            <button type="button" id="clear-window-btn" hidden>查看全部回溯</button>
             <button type="button" id="clear-search-btn" hidden>清除搜索</button>
             <button type="button" id="show-all" hidden>查看全部记录</button>
           </div>
         </div>
-        <div id="events"></div>
+        <div id="events" role="tabpanel" aria-labelledby="incidents-tab"></div>
+        <div id="recall-events" role="tabpanel" aria-labelledby="recall-tab" hidden><ol></ol></div>
       </section>
       <dialog closedby="any" id="action-dialog" aria-labelledby="action-heading" aria-describedby="action-scope">
         <form id="action-form" method="dialog">
@@ -164,11 +206,19 @@
           </div>
           <label class="trail-option" id="save-trail-option" hidden>
             <input type="checkbox" id="include-trail">
-            <span><span id="trail-choice"></span><span id="trail-count"></span><small>包含出错前的页面路径和控件名称</small></span>
+            <span><span id="trail-choice"></span><span id="trail-count"></span><small>包含事件前的页面路径和控件名称</small></span>
+          </label>
+          <label class="trail-option" id="request-body-option" hidden>
+            <input type="checkbox" id="include-request-body">
+            <span>附带请求体<span id="request-body-count"></span><small>脱敏后仍可能包含业务信息</small></span>
           </label>
           <label id="response-option" hidden>
             <input type="checkbox" id="include-responses">
             <span><span id="response-choice"></span><span id="response-count"></span><small>脱敏后仍可能包含业务信息</small></span>
+          </label>
+          <label class="trail-option" id="query-option" hidden>
+            <input type="checkbox" id="include-query">
+            <span>附带 URL 查询参数<span id="query-count"></span><small>分享前请检查敏感信息。</small></span>
           </label>
           <p id="action-error" role="alert"></p>
           <div class="actions">

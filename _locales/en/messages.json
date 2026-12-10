@@ -1,5 +1,5 @@
 {
   "description": {
-    "message": "Inspect failed and slow requests, JavaScript errors and recent actions by page. Copy trace IDs and save snapshots locally."
+    "message": "Review requests, responses, recent actions and JavaScript errors by page. Copy trace IDs and save snapshots locally."
   }
 }

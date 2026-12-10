@@ -1,3 +1,5 @@
+import { reclaimRecall } from './recall.js'
+
 // Event writes are serialized by the worker. Only scan the other tabs if
 // Chrome rejects the normal single-tab update for exceeding the session quota.
 export async function saveEvents(key, events, incomingId) {
@@ -12,6 +14,11 @@ export async function saveEvents(key, events, incomingId) {
     }
   }
   if (await tryWrite({ [key]: events })) return
+  // Request recall is best-effort. Make room there before discarding any
+  // error previews or incidents, including records from other tabs.
+  while (await reclaimRecall()) {
+    if (await tryWrite({ [key]: events, storageWarning: true })) return
+  }
 
   const tabs = await storage.get(null)
   tabs[key] = events

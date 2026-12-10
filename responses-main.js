@@ -2,12 +2,13 @@
 // per-document ID. Neither the response nor its URL is broadcast on the DOM.
 (() => {
   const key = Symbol.for('browser-x-ray.responses')
-  if (window !== window.top || window[key]?.capturesPage) return
+  if (window !== window.top || window[key]?.capturesUploads) return
   // A previous hook can survive an extension update in an already-open document.
   // Restore the page's original methods before installing the new hook.
   if (window[key]) window.dispatchEvent(new Event('browser-x-ray:stop-capture'))
-  const maxBytes = 8192
-  const tooLarge = '响应正文超过 8 KiB'
+  const incidentLimit = 8192
+  const recallLimit = 64 * 1024
+  const requestLimit = 16 * 1024
   const notText = '仅预览文本和 JSON 响应'
   const unavailable = '无法读取响应正文'
   const originalFetch = window.fetch
@@ -21,6 +22,7 @@
   let expiry
   let documentId
   let enabled
+  let recallEnabled
 
   // The worker may ask after a synchronous XHR or a fast response has already
   // completed. Store only short-lived entry metadata, never the response here.
@@ -47,7 +49,7 @@
     // A document-start request can begin before the worker confirms this tab's state.
     if (enabled === false || !['http:', 'https:'].includes(url.protocol) || active.size >= 128) return
     const request = {
-      method: method.toUpperCase(), url: url.href, start: Date.now()
+      method: method.toUpperCase(), url: url.href, start: Date.now(), recall: recallEnabled
     }
     request.entry = rememberStart(request)
     for (const other of active) {
@@ -62,14 +64,31 @@
 
   function discard(request) {
     active.delete(request)
+    forgetUpload(request)
     clearTimeout(request.expiry)
     request.cancel?.()
     request.resolve({ reason: unavailable })
   }
 
+  // Chrome omits PATCH/DELETE from webRequest.requestBody. Keep only a
+  // bounded string until the worker binds the real browser request ID.
+  function rememberUpload(request, body) {
+    if (typeof body !== 'string' || !body) return
+    request.upload = body.length > requestLimit || new TextEncoder().encode(body).length > requestLimit
+      ? { tooLarge: true } : { body }
+    request.uploadExpiry = setTimeout(() => forgetUpload(request), 3000)
+  }
+
+  function forgetUpload(request) {
+    if (!request.upload) return
+    clearTimeout(request.uploadExpiry)
+    delete request.upload
+  }
+
   function inspect(request, response, status, url, header, read) {
     if (!active.has(request)) return
-    if (status < 400 || status > 599 || !enabled ||
+    const recall = recallEnabled && request.recall !== false
+    if (status < (recall ? 200 : 400) || status > 599 || !enabled ||
         !url || request.url !== url.split('#')[0]) return discard(request)
     // webRequest completes after the last chunk, not when headers arrive.
     // Expire unmatched results after the preview is ready.
@@ -78,13 +97,20 @@
       if (active.has(request)) request.expiry = setTimeout(() => discard(request), 3000)
     })
     request.status = status
+    request.limit = recall ? recallLimit : incidentLimit
+    request.tooLarge = recall ? '响应正文超过 64 KiB' : '响应正文超过 8 KiB'
     const type = (header('content-type') || '').split(';')[0].trim().toLowerCase()
-    const text = type.startsWith('text/') && !/[/+]xml$/.test(type)
+    const text = type.startsWith('text/') && !/[/+](?:xml|html)$/.test(type)
     const json = /^application\/(?:[\w.-]+\+)?json$/.test(type)
+    // Asking XHR for a non-exposed cross-origin header logs a console error.
+    // The worker checks Content-Disposition against browser headers as well.
+    const attachment = new URL(url).origin === location.origin && /^\s*attachment\b/i.test(header('content-disposition'))
     let preview
     if (request.ambiguous) preview = { reason: '同一接口存在并发请求，无法唯一匹配响应' }
+    else if (attachment) preview = { reason: '下载附件不预览' }
+    else if (/\/(?:event-stream|(?:x-)?ndjson|stream\+json|json-seq)$/.test(type)) preview = { reason: '流式响应不预览' }
     else if (type && !text && !json) preview = { reason: notText }
-    else if (Number(header('content-length')) > maxBytes) preview = { reason: tooLarge }
+    else if (Number(header('content-length')) > request.limit) preview = { reason: request.tooLarge }
     else preview = read(response, request)
     request.resolve(preview)
   }
@@ -103,7 +129,7 @@
         const { value, done } = await reader.read()
         if (done) return { body: body + decoder.decode() }
         bytes += value.byteLength
-        if (bytes > maxBytes) return { reason: tooLarge }
+        if (bytes > request.limit) return { reason: request.tooLarge }
         body += decoder.decode(value, { stream: true })
       }
     } catch {
@@ -116,12 +142,20 @@
     }
   }
 
-  function readXHR(xhr, loaded) {
-    if (loaded > maxBytes) return { reason: tooLarge }
+  function readXHR(xhr, loaded, request) {
+    if (loaded > request.limit) return { reason: request.tooLarge }
     const format = xhr.responseType
     if (format && format !== 'text' && format !== 'json') return { reason: notText }
-    const body = format === 'json' ? JSON.stringify(xhr.response) : xhr.responseText
-    return body.length > maxBytes ? { reason: tooLarge } : { body }
+    // With responseType=json the browser has already parsed the numbers.
+    // Never present a rounded order or trace ID as the original response.
+    let unsafe = false
+    const body = format === 'json' ? JSON.stringify(xhr.response, (_, value) => {
+      if (typeof value === 'number' && (!Number.isFinite(value) ||
+          (Number.isInteger(value) && !Number.isSafeInteger(value)))) unsafe = true
+      return value
+    }) : xhr.responseText
+    if (unsafe) return { reason: '浏览器已解析 JSON，无法确认长数字的精度' }
+    return body.length > request.limit ? { reason: request.tooLarge } : { body }
   }
 
   function fetch(...args) {
@@ -133,6 +167,10 @@
       if (!method || typeof method.value === 'string') {
         const address = input instanceof Request ? input.url : input instanceof URL ? input.href : input
         if (typeof address === 'string') request = begin(method?.value ?? (input instanceof Request ? input.method : 'GET'), address)
+        if (request?.recall && init && /^(PATCH|DELETE)$/.test(request.method)) {
+          const body = Object.getOwnPropertyDescriptor(init, 'body')
+          if (body && Object.hasOwn(body, 'value')) rememberUpload(request, body.value)
+        }
       }
     } catch {}
     let result
@@ -181,10 +219,13 @@
     if (!meta) return Reflect.apply(originalSend, this, args)
     const request = begin(meta.method, meta.url)
     if (!request) return Reflect.apply(originalSend, this, args)
+    if (request.recall && /^(PATCH|DELETE)$/.test(request.method)) {
+      try { rememberUpload(request, args[0]) } catch {}
+    }
     const finish = event => {
       try {
         inspect(request, this, this.status, this.responseURL, name => this.getResponseHeader(name),
-          xhr => readXHR(xhr, event.loaded))
+          xhr => readXHR(xhr, event.loaded, request))
       } catch { discard(request) }
     }
     this.addEventListener('loadend', finish, { once: true, capture: true })
@@ -202,10 +243,24 @@
     if (typeof options.enabled === 'boolean') {
       documentId = id
       enabled = options.enabled
+      recallEnabled = enabled && options.recallEnabled === true
       if (!enabled) reset()
+      else if (!recallEnabled) {
+        // End any in-flight success preview, including an already cloned
+        // stream. Existing failures remain eligible for the smaller preview.
+        for (const request of active) {
+          request.recall = false
+          forgetUpload(request)
+          if (request.status < 400) discard(request)
+          else if (request.limit) {
+            request.limit = incidentLimit
+            request.tooLarge = '响应正文超过 8 KiB'
+          }
+        }
+      }
       return
     }
-    const sameCall = r => r.url === options.url && r.method === options.method &&
+    const sameCall = r => r.url === options.url && r.method === options.method.toUpperCase() &&
       Math.abs(r.start - options.start) < matchWindow
     if (options.contextOnly === true) {
       // Bind a page invocation to at most one browser request. An unclaimed
@@ -220,7 +275,13 @@
     }
     if (!documentId || !options.requestId) return
     const matches = [...active].filter(r => r.entry.requestId === options.requestId &&
-      sameCall(r) && (!r.status || r.status === options.status))
+      sameCall(r) && (options.uploadOnly || !r.status || r.status === options.status))
+    if (options.uploadOnly === true) {
+      if (!recallEnabled || matches.length !== 1 || matches[0].ambiguous || !matches[0].recall) return
+      const { upload } = matches[0]
+      forgetUpload(matches[0])
+      return upload
+    }
     if (!matches.length) return
     if (matches.length > 1) return { reason: '同一接口存在并发请求，无法唯一匹配响应' }
     const [request] = matches
@@ -232,6 +293,8 @@
   }
   window[key].automatic = true
   window[key].capturesPage = true
+  window[key].capturesRecall = true
+  window[key].capturesUploads = true
   window.fetch = fetch
   proto.open = open
   proto.send = send

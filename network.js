@@ -1,3 +1,5 @@
+import { prepareUpload, readPageUpload, requestPreview, sanitizedQuery } from './responses.js';
+
 const filter = { urls: ['http://*/*', 'https://*/*'] };
 const pendingKey = 'pendingRequests';
 const maxPending = 512;
@@ -37,7 +39,10 @@ function pageOrigin(details) {
   }
 }
 
-export function registerNetwork({ isEnabled, getRequestContext, getResponse, appendEvent, getSlowThreshold = () => SLOW_REQUEST_MS }) {
+export function registerNetwork({
+  isEnabled, getRequestContext, getResponse, appendEvent, getSlowThreshold = () => SLOW_REQUEST_MS,
+  isRecallEnabled = () => false, isQueryEnabled = () => false
+}) {
   const pending = new Map();
   const tasks = new Map();
   let saved = '[]';
@@ -125,6 +130,10 @@ export function registerNetwork({ isEnabled, getRequestContext, getResponse, app
     const previous = pending.get(id);
     if (previous === null) return;
     const entry = { tabId, origin: pageOrigin(details), startedAt: previous?.startedAt ?? details.timeStamp };
+    // A trace header observed midway through a request is not proof that the
+    // request began during the current recording. Retain eligibility on redirects.
+    const recall = previous ? previous.recall : !trace && details.type === 'xmlhttprequest' &&
+      details.frameId === 0 && isRecallEnabled(tabId, entry.origin, entry.startedAt);
     // Register before awaiting the page so pause/clear can cancel this lookup.
     remember(id, entry);
     const context = await contextAtStart;
@@ -135,14 +144,20 @@ export function registerNetwork({ isEnabled, getRequestContext, getResponse, app
       return remember(id, null);
     }
     if (entry.skipTrail) delete source.trail;
-    remember(id, { tabId, origin: entry.origin, startedAt: entry.startedAt, context: source, trace });
+    remember(id, {
+      tabId, origin: entry.origin, startedAt: entry.startedAt, context: source, trace,
+      ...(recall && { recall: true })
+    });
   }
 
-  function onBeforeRequest(details) {
+  function onBeforeRequest({ requestBody, ...details }) {
     const id = details.requestId;
     if (details.type === 'xmlhttprequest' && details.frameId === 0 && details.documentId) {
-      const key = [details.documentId, details.method, details.url.split('#')[0]].join(' ');
+      const key = [details.documentId, details.method.toUpperCase(), details.url.split('#')[0]].join(' ');
       const match = { key, ambiguous: false };
+      if (requestBody && isRecallEnabled(details.tabId, pageOrigin(details), details.timeStamp)) {
+        match.upload = prepareUpload(requestBody, details.url);
+      }
       // Native fetch references cached before injection bypass the page hook.
       // The browser sees both calls, so never pair either one by timing alone.
       for (const other of active.values()) {
@@ -167,6 +182,24 @@ export function registerNetwork({ isEnabled, getRequestContext, getResponse, app
   }
 
   function onSendHeaders(details) {
+    const match = active.get(details.requestId);
+    if (match?.upload) {
+      const { upload } = match;
+      delete match.upload;
+      if (isRecallEnabled(details.tabId, pageOrigin(details), details.timeStamp)) {
+        match.preview = requestPreview(upload, details.requestHeaders);
+      }
+    } else if (match && !match.ambiguous && /^(PATCH|DELETE)$/i.test(details.method)) {
+      // Wait for the page context (and its unique request ID binding). Only
+      // retain content metadata from onSendHeaders, never cookies or auth.
+      const { requestHeaders, ...source } = details;
+      const headers = (requestHeaders ?? []).filter(h => /^content-(type|encoding)$/i.test(h.name));
+      inOrder(source.requestId, async () => {
+        const request = pending.get(source.requestId);
+        if (match.ambiguous || !request?.recall || !isRecallEnabled(source.tabId, request.origin, request.startedAt)) return;
+        match.pageUpload = await readPageUpload(source, request.startedAt, headers);
+      });
+    }
     updateTrace(details, findTrace(details.requestHeaders, '请求头'));
   }
 
@@ -187,31 +220,41 @@ export function registerNetwork({ isEnabled, getRequestContext, getResponse, app
     const elapsed = details.timeStamp - request?.startedAt;
     const timed = Number.isFinite(elapsed) && elapsed >= 0;
     const slowThreshold = getSlowThreshold() || SLOW_REQUEST_MS;
-    if (!failed && (!timed || elapsed < slowThreshold)) return;
+    const incident = failed || (timed && elapsed >= slowThreshold);
     const origin = pageOrigin(details);
+    const api = details.type === 'xmlhttprequest' && details.frameId === 0;
+    const recall = Boolean(api && origin && timed && request?.recall &&
+      isRecallEnabled(details.tabId, origin, request.startedAt));
+    if (!incident && !recall) return;
     const url = new URL(details.url);
     const context = request?.context ?? await contextFor(details);
     if (!origin || !context) return;
     let preview;
-    if (details.type === 'xmlhttprequest' && details.frameId === 0 && !details.error &&
-      details.statusCode >= 400 && details.statusCode < 600) {
+    if (api && !details.error && details.statusCode >= (recall ? 200 : 400) && details.statusCode < 600) {
       if (!match) preview = { responseReason: '未获取到页面可读的响应正文' };
       else if (match.ambiguous) preview = { responseReason: '同一接口存在并发请求，无法唯一匹配响应' };
-      else preview = await getResponse(details, origin, request?.startedAt);
+      else preview = await getResponse(details, origin, request?.startedAt, recall);
     }
+    const query = recall && isQueryEnabled(details.tabId, origin, request.startedAt) && sanitizedQuery(url);
+    // Browser-provided bodies are keyed by ID even during a burst. A page
+    // fallback must still be unambiguous when the request finishes.
+    const upload = recall && !/^(?:GET|HEAD|OPTIONS)$/.test(details.method) &&
+      (match?.preview || (!match?.ambiguous && match?.pageUpload) || requestPreview());
     await appendEvent(details.tabId, {
       ...context,
       ...preview,
+      ...upload,
       kind: 'request',
       slowThresholdMs: slowThreshold,
       timestamp: Math.floor(details.timeStamp),
       ...(timed && { startedAt: Math.floor(request.startedAt), durationMs: Math.floor(elapsed) }),
       method: details.method,
       url: (url.origin + url.pathname).slice(0, 2048),
+      ...(query && { query }),
       status: details.statusCode ?? null,
       ...(details.error && { networkError: details.error }),
       ...(findTrace(details.responseHeaders, '响应头') ?? request?.trace)
-    }, origin);
+    }, origin, { recall, incident });
   }
 
   function complete(details, failed) {
@@ -220,8 +263,10 @@ export function registerNetwork({ isEnabled, getRequestContext, getResponse, app
     inOrder(details.requestId, () => finish(details, failed, match));
   }
 
+  const otherTypes = Object.values(chrome.webRequest.ResourceType).filter(type => type !== 'xmlhttprequest');
   const listeners = [
-    [chrome.webRequest.onBeforeRequest, onBeforeRequest, []],
+    [chrome.webRequest.onBeforeRequest, onBeforeRequest, [], { ...filter, types: otherTypes }],
+    [chrome.webRequest.onBeforeRequest, onBeforeRequest, ['requestBody'], { ...filter, types: ['xmlhttprequest'] }],
     [chrome.webRequest.onSendHeaders, onSendHeaders, ['requestHeaders']],
     [chrome.webRequest.onResponseStarted, onResponseStarted, ['responseHeaders']],
     [chrome.webRequest.onBeforeRedirect, onBeforeRedirect, []],
@@ -231,7 +276,7 @@ export function registerNetwork({ isEnabled, getRequestContext, getResponse, app
 
   // Host access spans HTTP(S), but recording is opt-in per initiating site.
   // Filter before inspecting headers or touching the pending-request cache.
-  for (const [event, listener, options] of listeners) {
+  for (const [event, listener, options, scope = filter] of listeners) {
     event.addListener(details => {
       if (details.tabId < 0) return;
       const origin = pageOrigin(details);
@@ -246,7 +291,7 @@ export function registerNetwork({ isEnabled, getRequestContext, getResponse, app
         if (enabled) listener(details);
         else if (pending.has(id) || tasks.has(id) || active.has(id)) inOrder(id, () => forget(id));
       });
-    }, filter, options);
+    }, scope, options);
   }
   return clearPending;
 }

@@ -2,7 +2,7 @@
 
 [简体中文](README.md) · English · [Download the extension](https://github.com/GuanceCloud/Browser-X-Ray/releases/latest/download/Browser-X-Ray.zip) · [Release notes and checksum](https://github.com/GuanceCloud/Browser-X-Ray/releases/latest)
 
-Browser X-Ray is a standalone side panel for Chrome and Edge. When a page fails or slows down, inspect requests, response bodies, Trace IDs, JavaScript stack traces, and the actions leading up to the error. Copy a summary for a teammate or save a snapshot locally. You can use it without Web RUM, changes to your site, or an observability account.
+Browser X-Ray is a standalone side panel for Chrome and Edge. When a page fails or slows down, inspect requests, response bodies, Trace IDs, JavaScript stack traces, and the actions leading up to the error. Copy a summary or save a snapshot locally. With request history enabled, you can check what a successful call sent and received even if DevTools was closed. You can use it without Web RUM, changes to your site, or an observability account.
 
 ## Install and update
 
@@ -21,7 +21,7 @@ For browser-specific instructions, see the [Chrome installation guide](https://d
 
 Click the globe at the top of the panel. **Browser default** (跟随浏览器) uses Simplified Chinese when the browser's interface language is Chinese and English otherwise. Choose **简体中文** or **English** to switch immediately without refreshing the page. Your choice is saved locally for all sites. Select **Browser default** to follow the browser again.
 
-Switching languages updates the panel, including labels on existing records and newly copied summaries. It does not translate the site's error messages, control names, response bodies, or your notes.
+Switching languages updates the panel, including labels on existing records and newly copied summaries. It does not translate the site's error messages, control names, request or response bodies, or your notes.
 
 ## Investigate your first error
 
@@ -37,7 +37,19 @@ Suppose you click **Save** on an order page and get an error.
 | --- | --- | --- |
 | <img src="docs/images/request-en.png" width="260" alt="HTTP 500 request with a Trace ID and five preceding actions"> | <img src="docs/images/errors-en.png" width="260" alt="Two errors with their own stack traces and recent actions"> | <img src="docs/images/save-en.png" width="260" alt="Separate options for saving recent actions and response bodies"> |
 
+## Review successful requests and recent actions
+
+Suppose the order total looks wrong, but the API returned HTTP 200. Here's how to check what the server sent.
+
+1. **Enable history first.** Request history is off by default. Enable capture for the site and open **Request history**. Optionally turn on recent actions and URL query parameters, then click **Enable request history for this site**. The extension remembers your settings per site and keeps capturing with the panel closed. Earlier requests cannot be recovered.
+2. **Check the response and preceding actions.** Look up the orders again and reopen **Request history**. The panel lists Fetch and XHR requests from the top-level page by start time. Filter by successful, failed, slow, or canceled requests. Expand a request to see its request and response bodies and up to **20 actions in the 60 seconds before it started**. Actions are matched by time, so the same click can appear on several requests.
+3. **Work back from an error.** In **Records**, expand a failed request or JavaScript error and click **Previous 60s** to see requests recorded in the preceding **60 seconds**. From **Request history**, save a single request or the filtered results. Select request bodies, response bodies, recent actions, and URL query parameters separately when saving. All four are excluded by default.
+
+Changing the query parameter setting affects only new requests. Turning off request history for a site clears its request history across all tabs. Records and saved snapshots remain available.
+
 ## Read the side panel
+
+For long paths, hover over the collapsed request header or focus it with Tab to scroll the path horizontally. With reduced motion enabled, expand the card to read the full path.
 
 ### Toolbar badge and global settings
 
@@ -46,15 +58,15 @@ The toolbar badge covers the current site in the current tab. A **red number** c
 Click the gear in the upper right of the panel to access **Global settings**.
 
 - Set **Slow request threshold** to 1, 3, 5, or 10 seconds. The default is 3 seconds. Changes apply across all sites to requests that finish after the change. Existing records and saved snapshots keep their original classifications.
-- Expand **Enabled sites** to see where capture and action recording are enabled. Click the × beside a site and confirm to disable capture and clear its live records in every tab. Saved snapshots remain available.
+- Expand **Enabled sites** to see where capture, actions and request history are enabled. Click the × beside a site and confirm to disable capture and clear its live records in every tab. Saved snapshots remain available.
 
 ### Pages, search, and filters
 
-**Follow current page** is the default. Choose a specific path to keep it in view as you navigate, or select **All pages** to group this site's records by path in the current tab. Each request belongs to the page where it started. Page grouping ignores query strings and ordinary anchors but keeps routes such as `#/path` and `#!/path`.
+**Records** defaults to **Follow current page**. **Request history** defaults to **All pages**. Choose a specific path to keep it in view as you navigate, or select **All pages** to group this site's records by path in the current tab. Each request belongs to the page where it started. Page grouping ignores query strings and ordinary anchors but keeps routes such as `#/path` and `#!/path`.
 
-Search by path, HTTP method, status code, Trace ID, error message, or function name. Search also checks stack traces and available response bodies. It ignores case and works alongside the page and record type filters.
+Search by path, HTTP method, status code, Trace ID, error message, or function name. Search also checks action names, stack traces, request and response bodies, and captured URL parameters. A badge identifies matches in collapsed details. It ignores case and works alongside the page and record type filters.
 
-| Filter | What it shows |
+| Filter in Records | What it shows |
 | --- | --- |
 | All | Every record in the selected pages. Canceled requests are collapsed by default. |
 | Failed | HTTP 400–599 responses and network errors. An application error in an HTTP 200 response does not count as a failed request. |
@@ -72,43 +84,46 @@ When a request and an error have the same Trace ID, use **Related errors** or **
 
 Action recording is off by default. Once capture is enabled, click **Actions off** beside the site name to start recording or **Actions on** to stop. You can also toggle recording in **Site settings**. The setting applies to the site, and each tab has its own action history.
 
-- Each failed request or JavaScript error can include up to **20 actions from the previous 60 seconds**. For requests, the cutoff is when the request started. For errors, it is when the error occurred. Actions taken while waiting for a response are excluded from that request's history.
+- Failed requests and JavaScript errors in **Records**, as well as all requests in **Request history**, can include up to **20 actions from the previous 60 seconds**. For requests, the cutoff is when the request started. For errors, it is when the error occurred. Actions taken while waiting for a response are excluded from that request's history.
 - The extension records navigation, clicks, typing, selections, and switches between tabs within the page. It groups continuous typing and rapid repeated clicks. It records control names and omits typed values, selected values, and URL query strings. It skips sensitive fields such as passwords and verification codes, as well as rich-text editors.
 - The extension first looks for a fixed name on the control or an ancestor, such as `data-guance-action-name="Save order"`. Keep user input, personal names, and business identifiers out of this attribute.
 - If no usable fixed name is available, the extension checks labels, button text, accessible names, and icon hints for familiar control names. For dynamic text, it may keep only the verb, such as **Save**, or use a label such as **Button #1**. It numbers recognized custom dropdowns and options to avoid recording the selected text.
-- Turning off action recording clears the rolling history. Actions already attached to a record stay with that record. Successful slow requests and canceled requests have no action history.
+- Turning off action recording clears the rolling history. Actions already attached to a record stay with that record. In **Records**, successful slow requests and canceled requests have no action history.
 
-### Response bodies
+### Request and response bodies
 
-The extension can preview HTTP 4xx and 5xx responses from Fetch or XMLHttpRequest calls made by the top-level page when the page can read the response. It uses a response copy or the existing result without resending the request.
+**Enabling request history also enables request body capture.** This covers JSON, plain text, and URL-encoded forms up to **16 KiB**. Actions omit typed values, but submitted requests and responses may contain them. The extension skips the entire request body for sensitive endpoints such as login and password changes, or when it detects password or verification fields such as `password`, `pwd`, or `smsCode`. For other requests it tries to hide sensitive values such as `token`. Changing the URL query parameter setting does not affect request body capture. File uploads, binary or streamed bodies, and bodies the browser does not expose are skipped. The request details explain why.
 
-- Previews are limited to text and JSON. The extension skips bodies larger than **8 KiB**, binary data, XML and other markup, and concurrent responses it cannot match to a single request.
+The extension can preview text and JSON responses from Fetch or XMLHttpRequest calls made by the top-level page when the page can read the response. It uses a response copy or the existing result without resending the request. When the browser has already parsed an XHR response as JSON and may have rounded a large integer, the extension skips the preview and explains why.
+
+- **Records** previews only HTTP 4xx and 5xx responses up to **8 KiB**. **Request history** also previews successful responses, with a **64 KiB** limit per response. The extension skips bodies over the applicable limit, binary data, XML and other markup, and concurrent responses it cannot match to a single request.
 - If a site adds custom methods such as `abort()` to the Promise returned by Fetch, the extension leaves the original return value intact and skips the preview. Network errors, cancellations, and browser restrictions can also prevent a preview.
 
 ## Copy, save, and clear records
 
 | Action | What happens |
 | --- | --- |
-| Copy summary | Copies a summary of the record. If exactly one other record matches, it adds the related request or the first line of the related error. It omits recent actions, response bodies, full stack traces, and request URL query strings. |
+| Copy summary | Copies a summary of the record. If exactly one other record matches, it adds the related request or the first line of the related error. It omits recent actions, request and response bodies, full stack traces, and request URL query strings. |
 | Copy with steps | Appends the record's recent actions to the summary. Expand **Response body** or **Stack trace** to copy either separately. |
-| Live records → Export Markdown | Click the download icon and confirm the filtered selection. The report includes available stack traces. Choose whether to include recent actions and response bodies separately. Both options are off by default. |
-| Save snapshot | Saves the records for the selected pages, page paths, browser version, and operating system. Add an optional note and choose **Include recent actions** or **Include response bodies** independently. Both are off by default. Click **View now** to open the new snapshot. |
+| Records → Export Markdown | Click the download icon and confirm the filtered selection. The report includes available stack traces. Choose whether to include recent actions and response bodies separately. Both options are off by default. |
+| Records → Save snapshot | Saves the records for the selected pages, page paths, browser version, and operating system. Add an optional note and choose **Include recent actions** or **Include response bodies** independently. Both are off by default. Click **View now** to open the new snapshot. |
+| Request history → Save results or export Markdown | Includes only filtered records. Request bodies, response bodies, recent actions, and URL query parameters are separately opt-in. A single saved request uses its method and path as the title when the note is blank. |
 | Saved | Check counts by type and time until expiry, or delete individual snapshots. Open a snapshot and click the pencil to edit its note. Editing does not extend the retention period. |
-| Saved snapshot → Copy report or export Markdown | The report includes the stack traces, recent actions, and response bodies saved with the filtered records. Check for sensitive information before sharing. |
-| Clear records | Removes live records for the selected pages. Saved snapshots are unaffected. |
+| Saved snapshot → Copy report or export Markdown | The report includes the stack traces, recent actions, and response bodies saved with the filtered records. Check for sensitive information, especially any saved request bodies and URL query parameters, before sharing. |
+| Clear records | Clears the selected pages in the current view. Clearing request history includes requests outside the 60-second window and those hidden by filters. Saved snapshots are kept. |
 | Pause or resume | Affects this site in the current tab only. Events during a pause cannot be recovered. |
 | Site settings → Disable for this site | Removes the site's settings and clears its live records across all tabs. Saved snapshots remain available. |
 
-**Search and type filters apply to the list, copied reports, and Markdown exports. Saving and clearing include every record in the selected pages.** For example, if you search for `500` and click **Clear records**, the operation also removes JavaScript errors hidden by the search in those pages. The confirmation dialog shows how many records are hidden. Records that arrive after the dialog opens are excluded.
+**In Records, search and type filters apply to the list, copied reports, and Markdown exports. Saving and clearing include every record in the selected pages.** For example, if you search for `500` and click **Clear records**, the operation also removes JavaScript errors hidden by the search in those pages. The confirmation dialog shows how many records are hidden. Records that arrive after the dialog opens are excluded.
 
 ## Permissions and privacy
 
 - **Website access.** The extension requests HTTP and HTTPS access so it can capture cross-origin API calls. You enable capture separately for each origin. Changing the scheme, host, or port creates a different origin. Cross-origin Fetch and XHR calls from the top-level page are included automatically. Restricting site access in your browser can leave gaps in capture.
-- **Live records.** Each tab keeps up to 100 recent records. Closing the tab, restarting the browser, or reloading the extension clears them.
-- **Session storage.** When the storage shared by all tabs fills up, the extension removes older response bodies first, then the oldest live records if needed. The panel displays a notice when this happens. If it reports a write failure, some errors may be missing. Saved snapshots are unaffected.
-- **Saved snapshots.** Snapshots are stored locally in IndexedDB. They expire after seven days and are cleaned up periodically. The extension does not automatically upload snapshots or store request bodies or complete sets of request headers. Recorded request URLs contain only the origin and path.
-- **Sensitive data.** Before storing live records, the extension tries to hide common passwords, tokens, cookies, and keys in response previews, JavaScript error messages, and stack traces. When you open an older snapshot, the panel applies the same error redaction and hides bodies that look like markup in the displayed copy. The stored snapshot stays unchanged. To remove it before it expires, delete it under **Saved**.
-- **Before sharing.** Paths, control names, response bodies, error messages, stack traces, and notes may still contain sensitive information. Review them before sharing.
+- **Live records.** Each tab keeps up to 100 entries in **Records**. **Request history** separately keeps up to **200 requests per tab** from the last **10 minutes**. All sites and tabs share a history budget of about **4 MiB**, so older requests can disappear sooner. Closing a tab clears its temporary records. Restarting the browser or reloading the extension clears all temporary records.
+- **Session storage.** When space runs low, the extension clears older request history entries first, followed by older failure previews and, if needed, the oldest entries in **Records**. If the panel reports a write failure, some entries may be missing. Saved snapshots are unaffected.
+- **Saved snapshots.** Snapshots are stored locally in IndexedDB. They expire after seven days and are cleaned up periodically. The extension does not automatically upload snapshots or store complete sets of request headers. A snapshot includes request bodies only if you select that option when saving from request history. Recorded request URLs contain only the origin and path by default. If you enable URL query parameters in **Request history**, the extension records names and values separately and tries to skip sensitive parameters.
+- **Sensitive data.** Before storing live records, the extension tries to hide common passwords, tokens, cookies, and keys in request bodies, response previews, JavaScript error messages, and stack traces. When you open an older snapshot, the panel applies the same error redaction and hides bodies that look like markup in the displayed copy. The stored snapshot stays unchanged. To remove it before it expires, delete it under **Saved**.
+- **Before sharing.** Paths, query parameters, control names, request and response bodies, error messages, stack traces, and notes may still contain sensitive information. Review them before sharing.
 
 ## Run the demo, test, and build a ZIP
 
@@ -120,10 +135,11 @@ cd Browser-X-Ray
 node demo/server.mjs
 ```
 
-Open the [local demo](http://127.0.0.1:4173) and enable capture and recent actions for that address. The demo page uses Chinese labels, shown below alongside their English meanings. Press Ctrl+C in the terminal to stop the server.
+Open the [local demo](http://127.0.0.1:4173) and enable capture and recent actions for that address. If the port is in use, run `PORT=4188 node demo/server.mjs` and open the address printed in the terminal. The demo page uses Chinese labels, shown below alongside their English meanings. Press Ctrl+C in the terminal to stop the server.
 
 | Try this on the demo page | Expected result |
 | --- | --- |
+| Enable request history and URL query parameters. Close the panel, click **查询订单** (Look up orders) once, then reopen the panel. | Both the Fetch POST and XHR GET return 200. They show the same click and different Trace IDs. For `/orders/search`, check the `limit=20` parameter and the status 已支付 (paid) in the request body. The `token` values are hidden in both the request and response bodies. |
 | Expand **筛选** (Filters), choose a time range, enter a search term, then click **保存订单** (Save order). | An HTTP 500 request and an unhandled Promise rejection share a Trace ID. Both show recent actions without the search term. The response preview hides the `token` value. |
 | Click **校验订单** (Validate order). | An XHR request returns HTTP 422. Expand the response body to read the text error. |
 | With the default 3-second threshold, click **发起慢请求** (Start slow request), immediately click **切换页面路径** (Change page path), then click **触发独立 JS 异常** (Trigger a JS error). | After about three seconds, select **All pages**. The slow request appears under the original page and the JS error under the new one. |

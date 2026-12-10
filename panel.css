@@ -202,8 +202,8 @@ button.danger:hover, #clear-events:enabled:hover { background: var(--red-tint) }
   border: 1px solid color-mix(in srgb, var(--amber) 25%, transparent);
 }
 .warning-bar .hint { color: var(--ink) }
-#dismiss-warning { width: 24px; min-height: 24px; color: var(--muted) }
-#dismiss-warning .icon { width: 14px; height: 14px }
+#dismiss-warning, #dismiss-recall-pressure { width: 24px; min-height: 24px; color: var(--muted) }
+#dismiss-warning .icon, #dismiss-recall-pressure .icon { width: 14px; height: 14px }
 #pause-capture .icon { width: 14px; height: 14px; fill: currentColor; stroke-width: .6 }
 #toggle-site { width: 100%; margin: 4px 0 10px; min-height: 36px }
 #site-settings, #snapshot {
@@ -407,6 +407,31 @@ summary:focus-visible { border-radius: 5px }
 .record:not([open]) > .event-meta:hover { background: var(--surface); border-radius: 7px }
 .event-meta > .icon { width: 15px; height: 15px; stroke-width: 2.3; color: var(--text) }
 .record[open] > .event-meta > .icon { transform: rotate(180deg) }
+.request-meta > .method { flex: none }
+.record:not([open]) > .request-meta { flex-wrap: nowrap; white-space: nowrap }
+.record:not([open]) > .request-meta .endpoint { min-width: 0; container-type: inline-size }
+.record:not([open]) > .request-meta wbr { display: none }
+.record[open] > .request-meta .endpoint { min-width: 0; overflow-wrap: anywhere }
+
+@media (prefers-reduced-motion: no-preference) {
+  .record:not([open]) > .request-meta:is(:hover, :focus-visible) .endpoint:has(.can-pan) {
+    animation: path-edge var(--path-time) linear;
+  }
+  .record:not([open]) > .request-meta:is(:hover, :focus-visible) .path-text.can-pan {
+    display: block;
+    width: max-content;
+    animation: path-pan var(--path-time) ease-in-out;
+  }
+}
+/* Fade only the clipped edge. Keep the last characters readable at the turn. */
+@keyframes path-edge {
+  0%, 14%, 100% { mask-image: linear-gradient(to right, #000 calc(100% - 14px), transparent) }
+  62%, 78% { mask-image: linear-gradient(to left, #000 calc(100% - 14px), transparent) }
+}
+@keyframes path-pan {
+  0%, 14%, 100% { transform: translateX(0) }
+  62%, 78% { transform: translateX(min(0px, 100cqi - 100%)) }
+}
 .event-body { padding: 0 9px 10px; display: grid; gap: 9px; grid-template-columns: minmax(0, 1fr) }
 .incident-actions { display: flex; align-items: center; justify-content: space-between; gap: 6px; margin: -3px -4px -5px }
 .incident-actions button, .related select {
@@ -418,7 +443,7 @@ summary:focus-visible { border-radius: 5px }
 }
 .incident-actions .icon { width: 14px; height: 14px }
 .related { min-width: 0 }
-.related button, .related select, #show-all, #clear-search-btn { color: var(--brand) }
+.related button, .related select, #show-all, #clear-search-btn, #clear-window-btn { color: var(--brand) }
 .related select { width: 118px; max-width: 100%; border-color: transparent; text-overflow: ellipsis }
 .related select:hover { background-color: var(--hover) }
 .related option { color: var(--ink); background: var(--paper) }
@@ -583,6 +608,8 @@ pre {
 .saved-item { display: flex; align-items: flex-start }
 .open-snapshot { flex: 1; min-width: 0; align-items: flex-start; flex-direction: column; text-align: left; padding: 11px 12px; gap: 3px }
 .open-snapshot strong { font-size: 14px }
+.saved-heading { display: flex; align-items: center; gap: 6px; max-width: 100% }
+.saved-heading strong { min-width: 0 }
 .expiry.urgent { color: var(--amber); font-weight: 550 }
 .delete-saved { margin: 6px 6px 0 0; opacity: .7 }
 .delete-saved:hover { opacity: 1 }
@@ -597,7 +624,7 @@ pre {
 #note-edit-form { display: grid; gap: 8px; margin: 8px 0 10px }
 #note-edit-form .actions { margin: 0 }
 #snapshot-source { margin-bottom: 3px }
-dialog { width: min(360px, 92vw); max-width: 100%; padding: 18px; border: 1px solid var(--border); border-radius: 12px; box-shadow: 0 12px 46px #06133030; color: var(--ink); background: var(--paper); font-size: 13px }
+dialog { width: min(360px, 92vw); max-width: 100%; max-height: min(88vh, 640px); overflow-y: auto; padding: 18px; border: 1px solid var(--border); border-radius: 12px; box-shadow: 0 12px 46px #06133030; color: var(--ink); background: var(--paper); font-size: 13px }
 dialog:modal { overscroll-behavior: contain }
 dialog::backdrop { background: #0b142d60; overflow: hidden; overscroll-behavior: contain }
 #action-scope { margin: 9px 0 14px; color: var(--text); line-height: 1.7; white-space: pre-line; max-height: 32vh; overflow-y: auto }
@@ -679,4 +706,108 @@ dialog::backdrop { background: #0b142d60; overflow: hidden; overscroll-behavior:
   #type-filter label { flex-direction: column; gap: 0; font-size: 11px }
   .event-meta { flex-wrap: wrap }
   .endpoint { min-width: 5em }
+}
+
+/* Separate ordinary records from the short-lived request history. */
+#mode-tabs {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 3px;
+  margin-bottom: 9px;
+  padding: 3px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 9px;
+}
+#mode-tabs button { color: var(--muted); font-weight: 550; padding-inline: 3px }
+#mode-tabs [aria-selected="true"] {
+  background: var(--paper);
+  color: var(--brand);
+  font-weight: 650;
+  box-shadow: 0 1px 3px #18264a25;
+}
+#recall-tab.enabled::after {
+  content: "";
+  width: 6px;
+  height: 6px;
+  background: var(--green);
+  border-radius: 50%;
+}
+#recall-intro { padding: 14px; margin-top: 14px; border: 1px solid var(--line); border-radius: 10px }
+#recall-intro .hint { margin-top: 8px }
+.recall-limits { font-size: 12px; font-weight: 600; color: var(--brand); margin-top: 12px }
+#recall-intro .trail-option { margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--line) }
+#enable-recall { margin-top: 15px; width: 100%; min-height: 36px }
+#recall-options { padding: 0 3px }
+#recall-options > summary { font-weight: 550; font-size: 12px; color: var(--text) }
+#recall-options[open] > summary .icon { transform: rotate(90deg) }
+#recall-options > summary .hint { margin-left: auto; font-weight: 400; font-size: 12px; text-align: end }
+#recall-options > p { margin: 5px 0 }
+#disable-recall { margin-left: -7px }
+#recall-window {
+  display: inline-flex;
+  align-items: center;
+  max-width: 100%;
+  min-height: 26px;
+  margin-top: 7px;
+  padding: 2px 8px;
+  color: var(--brand);
+  background: var(--trace);
+  font-size: 12px;
+}
+#recall-window .window-source { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis }
+#recall-window .window-text { flex: none; white-space: nowrap }
+#recall-window .icon { width: 13px; height: 13px }
+#recall-pressure { margin-top: 6px }
+#recall-events { margin-inline: calc(6px - var(--gap)) }
+.action-marker {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin: 12px 4px 6px;
+  font-weight: 600;
+  color: var(--text);
+}
+.action-marker.unattributed { color: var(--muted); font-weight: 500; font-size: 12px }
+.action-marker.unattributed .icon { color: var(--muted) }
+.match-hint {
+  display: inline-block;
+  font-size: 11px;
+  font-weight: 550;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--trace);
+  color: var(--brand);
+  white-space: nowrap;
+}
+.event > .match-hint { margin: 0 10px 8px }
+.action-marker:first-child { margin-top: 0 }
+.action-marker .icon { color: var(--brand); width: 15px; height: 15px }
+.action-marker time { margin-left: auto; font-size: 12px; color: var(--muted) }
+.action-marker span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis }
+.step.success, .step.success time, .step.success .step-marker, .event-type.success { color: var(--green) }
+.step.success .step-marker, .event-type.success { background: color-mix(in srgb, var(--green) 10%, var(--paper)) }
+.step.cancelled .step-marker { background: var(--surface); color: var(--muted) }
+.incident-actions { flex-wrap: wrap }
+.incident-actions .recall-action { color: var(--brand) }
+.incident-actions .related:empty + .recall-action { margin-right: auto }
+#recall-events .event-meta { display: grid; grid-template-columns: auto auto minmax(0,1fr) auto auto; row-gap: 4px }
+#recall-events .record[open] .long-path .endpoint { grid-row: 2; grid-column: 1 / -1; order: 0 }
+#recall-events .record[open] .long-path time { grid-column: 4 }
+#recall-events .event-sub {
+  grid-column: 1 / -1;
+  white-space: normal;
+  min-width: 0;
+  order: 2;
+  font-weight: 400;
+  font-size: 12px;
+  margin: 1px 0 0;
+}
+#recall-events .event-sub .icon { width: 13px; height: 13px }
+#recall-events .size { margin-left: auto; font-variant-numeric: tabular-nums }
+#recall-events .request-page { font-size: 12px; color: var(--muted); padding-top: 7px; border-top: 1px solid var(--line) }
+@media (max-width: 345px) {
+  #mode-tabs button { font-size: 12px; gap: 4px }
+  #mode-tabs button .icon { display: none }
+  #recall-options > summary .hint { font-size: 11px }
 }

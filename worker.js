@@ -1,3 +1,4 @@
+import { appendRecall, listRecall, clearRecall, expireRecall } from './recall.js'
 import { saveEvents } from './session.js'
 import { registerNetwork, isSlowRequest, SLOW_REQUEST_MS, SLOW_THRESHOLDS } from './network.js'
 import { configureResponses, readResponse, requestPage, redactText } from './responses.js'
@@ -11,16 +12,17 @@ const scriptFiles = [
   { id: 'xray-main', world: 'MAIN', js: ['responses-main.js', 'errors-main.js'] }
 ]
 
-let sites, controls, enabledAt, trailSites
+let sites, controls, enabledAt, trailSites, recallSites
 let slowThresholdMs = SLOW_REQUEST_MS
 let writeFailed = false
 const ready = Promise.all([
-  chrome.storage.local.get({ sites: {}, trailSites: {}, slowThresholdMs: SLOW_REQUEST_MS }),
+  chrome.storage.local.get({ sites: {}, trailSites: {}, recallSites: {}, slowThresholdMs: SLOW_REQUEST_MS }),
   chrome.storage.session.get({ controls: {}, enabledAt: {} }),
   restoreTrails()
 ]).then(([local, session]) => {
   sites = local.sites
   trailSites = local.trailSites
+  recallSites = local.recallSites
   slowThresholdMs = SLOW_THRESHOLDS.includes(local.slowThresholdMs) ? local.slowThresholdMs : SLOW_REQUEST_MS
   controls = session.controls
   enabledAt = session.enabledAt
@@ -144,43 +146,94 @@ async function setTrail(origin, enabled) {
   }
 }
 
-async function appendEvent(tabId, event, origin) {
+function isRecallEnabled(tabId, origin, at) {
+  const control = controls[tabId]?.[origin]
+  return !!(sites[origin] && recallSites[origin] && !control?.paused &&
+    at >= Math.max(recallSites[origin].since, control?.recallSince ?? 0))
+}
+
+function isQueryEnabled(tabId, origin, at) {
+  const since = recallSites[origin]?.querySince
+  return !!since && at >= since && isRecallEnabled(tabId, origin, at)
+}
+
+async function setRecall(origin, enabled, queryEnabled) {
+  const next = { ...recallSites }
+  const previous = next[origin]
+  if (enabled) {
+    next[origin] = { since: previous?.since ?? Date.now() }
+    if (queryEnabled) next[origin].querySince = previous?.querySince ?? Date.now()
+  } else delete next[origin]
+  await chrome.storage.local.set({ recallSites: next })
+  recallSites = next
+  if (!enabled) await clearRecall({ origin })
+  if (Boolean(previous) === enabled) return
+  const tabs = await chrome.tabs.query({ url: hostPattern(origin) })
+  await Promise.all(tabs.filter(tab => siteOf(tab.url) === origin).map(tab => refreshResponses(tab.id)))
+}
+
+// A request can appear in both views. Never carry opted-in query parameters,
+// successful bodies or larger previews into the ordinary incident buffer.
+function incidentRecord(event) {
+  const { query, requestBody, requestBodyType, requestBodyBytes, requestBodyReason,
+    responseBytes, responseBody, responseReason, ...record } = event
+  if (event.status >= 400 && !event.networkError) {
+    if (responseBytes > 8192 || (responseBody && new TextEncoder().encode(responseBody).length > 8192) ||
+        responseReason === '响应正文超过 64 KiB') record.responseReason = '响应正文超过 8 KiB'
+    else if (responseBody) record.responseBody = responseBody
+    else if (responseReason) record.responseReason = responseReason
+  }
+  return record
+}
+
+async function appendEvent(tabId, event, origin, { recall = false, incident = true } = {}) {
   await serialize(async () => {
     if (!Object.hasOwn(sites, origin)) return
     const control = controls[tabId]?.[origin]
-    const since = control?.cleared?.[event.page] ?? control?.since ?? enabledAt[origin] ?? 0
-    if (control?.paused || (event.startedAt ?? event.timestamp) < since) return
+    const at = event.startedAt ?? event.timestamp
+    if (control?.paused || at < (enabledAt[origin] ?? 0)) return
+    incident = incident && at >= (control?.cleared?.[event.page] ?? control?.since ?? 0)
+    recall = recall && isRecallEnabled(tabId, origin, at) && at >= (control?.recallCleared?.[event.page] ?? 0)
+    if (!incident && !recall) return
     // Chrome can deliver a final cancellation after the tab's removal event.
     if (!await chrome.tabs.get(tabId).catch(() => null)) return
-    const key = tabPrefix + tabId
-    const previous = (await chrome.storage.session.get(key))[key] ?? []
-    const { trail: pinned, ...record } = event
-    const at = event.kind === 'error' ? event.timestamp : event.startedAt
+    const { trail: pinned, ...data } = event
+    const record = { ...data, origin, id: crypto.randomUUID() }
     const failed = event.kind === 'error' || (event.networkError
       ? event.networkError !== 'net::ERR_ABORTED' : event.status >= 400)
-    if (failed && tracing(tabId, origin) && at >= trailSites[origin]) {
-      // The click and webRequest notifications arrive over different channels.
-      // Include any late-delivered click at or before the original start.
+    if ((failed || recall) && tracing(tabId, origin) && at >= trailSites[origin]) {
+      // Include late-delivered clicks up to the start, never actions during a wait.
       const steps = trailAt(tabId, origin, at, pinned)
       if (steps.length) record.trail = steps
     }
-    const id = crypto.randomUUID()
-    const events = [{ ...record, origin, id }, ...previous]
-    events.sort((a, b) => b.timestamp - a.timestamp)
-    try {
-      await saveEvents(key, events.slice(0, eventLimit), id)
-      writeFailed = false
-      await updateTabBadge(tabId).catch(() => {})
-    } catch (error) {
-      writeFailed = true
-      void chrome.runtime.sendMessage({ type: 'storage-warning' }).catch(() => {})
-      throw error
+    if (incident) {
+      const key = tabPrefix + tabId
+      const previous = (await chrome.storage.session.get(key))[key] ?? []
+      const item = incidentRecord(record)
+      if (!failed) delete item.trail
+      const events = [item, ...previous].sort((a, b) => b.timestamp - a.timestamp)
+      try {
+        await saveEvents(key, events.slice(0, eventLimit), record.id)
+        writeFailed = false
+        await updateTabBadge(tabId).catch(() => {})
+      } catch (error) {
+        writeFailed = true
+        void chrome.runtime.sendMessage({ type: 'storage-warning' }).catch(() => {})
+        throw error
+      }
+    }
+    if (recall) {
+      if (!isQueryEnabled(tabId, origin, at)) delete record.query
+      const saved = await appendRecall(tabId, { ...record, recall: true }).catch(() => false)
+      if (!saved) {
+        void chrome.runtime.sendMessage({ type: 'recall-full', tabId, origin }).catch(() => {})
+      }
     }
   })
 }
 
 const clearPending = registerNetwork({
-  appendEvent,
+  appendEvent, isRecallEnabled, isQueryEnabled,
   getSlowThreshold: () => slowThresholdMs,
   async isEnabled(origin) {
     await ready
@@ -200,8 +253,8 @@ const clearPending = registerNetwork({
     }
     return context
   },
-  getResponse(details, origin, startedAt) {
-    if (!controls[details.tabId]?.[origin]?.paused) return readResponse(details, startedAt)
+  getResponse(details, origin, startedAt, recall) {
+    if (!controls[details.tabId]?.[origin]?.paused) return readResponse(details, startedAt, recall)
   }
 })
 
@@ -263,12 +316,14 @@ async function clearSiteEvents(origins) {
   }
   for (const origin of origins) {
     await clearPending({ origin })
+    await clearRecall({ origin })
+    delete recallSites[origin]
     delete enabledAt[origin]
     delete trailSites[origin]
     await forgetTrails(null, origin)
     for (const settings of Object.values(controls)) delete settings[origin]
   }
-  await chrome.storage.local.set({ trailSites })
+  await chrome.storage.local.set({ trailSites, recallSites })
   await chrome.storage.session.set({ controls, enabledAt })
 }
 
@@ -335,10 +390,13 @@ async function panelMessage(message) {
   if (message.type === 'panel-state') {
     const session = enabled ? await chrome.storage.session.get([key, 'storageWarning']) : {}
     const events = session[key] ?? []
-    const enabledSites = Object.keys(sites).sort().map(site => ({ origin: site, trailEnabled: !!trailSites[site] }))
+    const enabledSites = Object.keys(sites).sort().map(site => ({ origin: site, trailEnabled: !!trailSites[site], recallEnabled: !!recallSites[site] }))
     return {
       ok: true, origin, enabled, paused: Boolean(control.paused), trailEnabled: !!trailSites[origin],
       slowThresholdMs, enabledSites,
+      recallEnabled: enabled && !!recallSites[origin],
+      queryEnabled: enabled && !!recallSites[origin]?.querySince,
+      ...(message.includeRecall && { recallEvents: enabled && recallSites[origin] ? await listRecall(tab.id, origin) : [] }),
       storageWarning: session.storageWarning, writeFailed,
       ...(origin && pageContext(tab.url)),
       events: events.filter(e => e.origin === origin)
@@ -353,9 +411,27 @@ async function panelMessage(message) {
     throw new Error('请先启用当前站点的采集。')
   } else if (message.type === 'set-trail' && typeof message.enabled === 'boolean') {
     await setTrail(origin, message.enabled)
+  } else if (message.type === 'set-recall' && typeof message.enabled === 'boolean') {
+    if (message.enabled && message.trailEnabled === true) await setTrail(origin, true)
+    await setRecall(origin, message.enabled, message.queryEnabled === true)
+  } else if (message.type === 'set-recall-query' && recallSites[origin] && typeof message.enabled === 'boolean') {
+    await setRecall(origin, true, message.enabled)
+  } else if (message.type === 'clear-recall' && recallSites[origin]) {
+    const { page, openedAt } = message
+    if ((page !== null && typeof page !== 'string') || !Number.isFinite(openedAt) || openedAt > Date.now()) {
+      throw new Error('清空范围已失效，请重新选择记录。')
+    }
+    const updated = { ...control }
+    if (page === null) {
+      updated.recallSince = openedAt
+      delete updated.recallCleared
+    } else updated.recallCleared = { ...control.recallCleared, [page]: openedAt }
+    await updateControls(tab.id, origin, updated)
+    const count = await clearRecall({ tabId: tab.id, origin, page, before: openedAt })
+    return { ok: true, count }
   } else if (message.type === 'set-paused' && typeof message.paused === 'boolean') {
     if (Boolean(control.paused) !== message.paused) {
-      await updateControls(tab.id, origin, { paused: message.paused, since: Date.now() })
+      await updateControls(tab.id, origin, { paused: message.paused, since: Date.now(), recallSince: Date.now() })
       if (message.paused) await clearPending({ tabId: tab.id, origin })
       await visit(tab.id, tab.url)
       await refreshResponses(tab.id)
@@ -369,12 +445,15 @@ async function panelMessage(message) {
       // Only panel.html can submit a selection. It may include records that
       // have since aged out of this tab's 100-event session buffer.
       const events = message.events
-      if (!Array.isArray(events) || events.length > eventLimit || !events.every(matches)) {
+      if (!Array.isArray(events) || events.length > (message.recall ? 200 : eventLimit) || !events.every(matches) ||
+          (message.recall && (!recallSites[origin] || !events.every(e => e.kind === 'request' && e.recall)))) {
         throw new Error('保存范围已失效，请重新选择记录。')
       }
       const id = await saveSnapshot({
         origin, page, note: message.note ?? '', events,
-        includeResponses: message.includeResponses === true, includeTrail: message.includeTrail === true
+        includeResponses: message.includeResponses === true, includeTrail: message.includeTrail === true,
+        includeQuery: message.recall === true && message.includeQuery === true,
+        includeRequestBody: message.recall === true && message.includeRequestBody === true
       })
       return { ok: true, id }
     }
@@ -389,10 +468,10 @@ async function panelMessage(message) {
     // Keep requests started while the confirmation was open, including
     // requests that finish only after the user confirms.
     const cleared = page === null
-      ? { paused: control.paused, since: openedAt }
+      ? { ...control, cleared: {}, since: openedAt }
       : { ...control, cleared: { ...control.cleared, [page]: openedAt } }
     await updateControls(tab.id, origin, cleared, { [key]: remaining })
-    await clearPending({ tabId: tab.id, origin, page, before: openedAt })
+    if (!recallSites[origin]) await clearPending({ tabId: tab.id, origin, page, before: openedAt })
     if (page === null || page === pageContext(tab.url).page) await forgetTrails(tab.id, origin, openedAt)
     await updateTabBadge(tab.id, tab.url)
     return { ok: true, count: events.length - remaining.length }
@@ -408,7 +487,7 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
     result = ready.then(async () => {
       const origin = siteOf(sender.url)
       const enabled = origin && Object.hasOwn(sites, origin) && !controls[sender.tab.id]?.[origin]?.paused
-      await configureResponses(sender.tab.id, sender.documentId, Boolean(enabled))
+      await configureResponses(sender.tab.id, sender.documentId, Boolean(enabled), !!(enabled && recallSites[origin]))
       return { ok: true, trailEnabled: tracing(sender.tab.id, origin) }
     })
   } else if (message?.type === 'trail-step' && sender.tab && sender.frameId === 0) {
@@ -464,6 +543,7 @@ chrome.tabs.onActivated.addListener(({ tabId }) => {
 chrome.tabs.onRemoved.addListener(tabId => {
   void serialize(async () => {
     await clearPending({ tabId })
+    await clearRecall({ tabId })
     await forgetTrails(tabId)
     await chrome.storage.session.remove(tabPrefix + tabId)
     if (controls[tabId]) {
@@ -502,11 +582,13 @@ function configure(installed = false) {
       for (const origin of Object.keys(sites)) await activateOpenPages(origin, true)
     }
   })
+  void chrome.alarms.create('expire-recall', { periodInMinutes: 1 })
   void chrome.alarms.create('expire-snapshots', { periodInMinutes: 60 })
   void serialize(expireSnapshots)
 }
 chrome.alarms.onAlarm.addListener(alarm => {
   if (alarm.name === 'expire-snapshots') void serialize(expireSnapshots)
+  if (alarm.name === 'expire-recall') void serialize(expireRecall)
   if (alarm.name === 'expire-trails') void serialize(expireTrails)
 })
 chrome.runtime.onInstalled.addListener(() => configure(true))

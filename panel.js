@@ -10,6 +10,7 @@ const pages = byId('page-filter')
 const keywordInput = byId('keyword-filter')
 const types = byId('type-filter')
 const list = byId('events')
+const timeline = byId('recall-events').firstElementChild
 const dialog = byId('action-dialog')
 const languageSelect = byId('language')
 let clock
@@ -31,29 +32,64 @@ function formatDelta(stepTs, eventTs) {
   if (diff < 1000) return '-' + Math.round(diff) + 'ms'
   return '-' + (diff / 1000).toFixed(1) + 's'
 }
+const textEncoder = new TextEncoder()
+function formatBytes(bytes) {
+  return bytes < 1024 ? bytes + ' B' : (bytes / 1024).toFixed(1) + ' KiB'
+}
+function trailDeltaBase(event) {
+  return event.kind === 'request' && Number.isFinite(event.startedAt) ? event.startedAt : event.timestamp
+}
+function anchorLabel(event) {
+  if (event.kind === 'request') {
+    const path = new URL(event.url).pathname
+    const short = path.length > 26 ? '…' + path.slice(-24) : path
+    return event.method + ' ' + short
+  }
+  const match = /^(?:Uncaught (?:\(in promise\) )?)?([\w.]*Error):\s*/.exec(event.message)
+  return match?.[1] || (event.errorType === 'unhandledrejection' ? 'Promise' : 'JS')
+}
 const followPage = '@current'
 let slowThresholdMs = SLOW_REQUEST_MS
 const filters = {
   all: () => true,
   failure: failed,
+  success: event => event.kind === 'request' && !cancelled(event) && !failed(event),
   error: event => event.kind === 'error',
   slow,
   cancelled
 }
 
 function newView(page) {
-  return { page, type: 'all', query: '', cards: new Map(), scroll: 0 }
+  return { page, type: 'all', query: '', cards: new Map(), disclosures: new Map(), scroll: 0 }
 }
 
 let current = { events: [], enabledSites: [], slowThresholdMs: SLOW_REQUEST_MS }
 let snapshot = null
 let liveView = newView(followPage)
+let recallActive = false
+let recallView = newView('')
 let savedView
 let busy = false
 let readVersion = 0
 let historyVersion = 0
 let refreshTimer
 let feedbackTimer
+
+function activeView() {
+  return snapshot ? savedView : recallActive ? recallView : liveView
+}
+
+function activeState() {
+  if (snapshot || !recallActive) return snapshot || current
+  const { anchor } = recallView
+  const anchorAt = typeof anchor === 'object' ? anchor?.at : anchor
+  const items = current.recallEvents ?? []
+  const events = anchorAt ? items.filter(item => {
+    const at = item.startedAt ?? item.timestamp
+    return at <= anchorAt && at >= anchorAt - 60_000
+  }) : items
+  return { ...current, events }
+}
 
 function element(tag, className, text) {
   const node = document.createElement(tag)
@@ -203,14 +239,19 @@ function responseDetails(event) {
     const reason = t(event.responseReason || (snapshot ? '保存现场时未附带响应正文。' : '当前请求没有可读取的响应正文。'))
     return element('p', 'hint no-response', pick('无响应正文 · ', 'No response body · ') + reason)
   }
-  const details = disclosure('response', t('响应正文'))
+  const bytes = Number.isFinite(event.responseBytes) ? event.responseBytes : textEncoder.encode(event.responseBody).length
+  return bodyDetails('response', t('响应正文'), event.responseBody, formatBytes(bytes))
+}
+
+function bodyDetails(name, title, text, metaText = '') {
+  const details = disclosure(name, title)
+  if (metaText) details.firstElementChild.append(element('span', 'step-count', metaText))
   const preview = element('div', 'body-preview')
-  // Captured data may contain literal text identical to a redaction marker.
-  const body = element('pre', '', event.responseBody)
-  if (event.responseBody.startsWith('{\n') || event.responseBody.startsWith('[\n')) {
+  const body = element('pre', '', text)
+  if (text.startsWith('{\n') || text.startsWith('[\n')) {
     details.addEventListener('toggle', () => highlightJSON(body), { once: true })
   }
-  preview.append(body, copyButton(body, t('响应正文')))
+  preview.append(body, copyButton(body, title))
   details.append(preview)
   return details
 }
@@ -229,13 +270,52 @@ function matchesQuery(event, rawQuery) {
   const fields = [
     event.url, event.method, event.page, event.traceId,
     event.status != null ? String(event.status) : '',
-    event.networkError, event.message, event.stack, event.responseBody
+    event.networkError, event.message, event.stack, event.responseBody, event.requestBody, event.query,
+    ...(event.trail ?? []).map(step => step.label)
   ]
   return fields.some(value => typeof value === 'string' && value.toLowerCase().includes(query))
 }
 
+function matchFieldHint(event, rawQuery) {
+  const query = rawQuery.trim().toLowerCase()
+  if (!query) return ''
+  const visibleFields = [
+    event.url, event.method,
+    event.status != null ? String(event.status) : '',
+    event.networkError, event.message
+  ]
+  if (visibleFields.some(v => typeof v === 'string' && v.toLowerCase().includes(query))) return ''
+  const hiddenFields = [
+    [event.requestBody, t('请求体')],
+    [event.responseBody, t('响应正文')],
+    [event.query, t('URL 查询参数')],
+    [event.stack, t('错误栈')],
+    [event.traceId, 'Trace ID'],
+    [(event.trail ?? []).map(s => s.label).join('\n'), t('操作轨迹')],
+    [event.page, t('页面')]
+  ]
+  const found = hiddenFields.find(([v]) => typeof v === 'string' && v.toLowerCase().includes(query))
+  return found ? pick('命中：' + found[1], 'Match: ' + found[1]) : ''
+}
+
+function updateMatchHint(card, event, query) {
+  const text = matchFieldHint(event, query)
+  let badge = card.querySelector('.match-hint')
+  if (!text) {
+    badge?.remove()
+    return
+  }
+  if (!badge) {
+    badge = element('span', 'match-hint')
+    const sub = card.querySelector('.event-meta .event-sub')
+    if (sub) sub.append(badge)
+    else card.append(badge)
+  }
+  if (badge.textContent !== text) badge.textContent = text
+}
+
 function relatedEvents(event) {
-  if (!event.traceId) return []
+  if (event.recall || !event.traceId) return []
   const page = pageScope()
   return (snapshot || current).events.filter(other =>
     (!page || other.page === page) && other.kind !== event.kind && other.traceId === event.traceId)
@@ -249,7 +329,7 @@ function incidentText(event) {
   const request = event.kind === 'request' ? event : match
   const error = event.kind === 'error' ? event : match
   const lines = [pick('页面：', 'Page: ') + (snapshot || current).origin + event.page,
-    pick('时间：', 'Time: ') + new Date(event.timestamp).toLocaleString(locale, { hourCycle: 'h23' })]
+    pick('时间：', 'Time: ') + new Date(event.recall ? event.startedAt ?? event.timestamp : event.timestamp).toLocaleString(locale, { hourCycle: 'h23' })]
   if (match && match.page !== event.page) lines.push(pick('关联页面：', 'Related page: ') + match.page)
   if (request) {
     const url = new URL(request.url)
@@ -268,11 +348,19 @@ function incidentText(event) {
 const stepTypes = {
   page: ['进入', 'Visited', 'file'], click: ['点击', 'Clicked', 'pointer'],
   input: ['输入', 'Typed in', 'type'], change: ['选择', 'Selected', 'check'],
-  tab: ['切换至', 'Switched to', 'layers'], failure: ['', '', 'alert']
+  tab: ['切换至', 'Switched to', 'layers'], failure: ['', '', 'alert'],
+  success: ['', '', 'check'], cancelled: ['', '', 'ban']
+}
+
+function trailRows(event) {
+  const action = cancelled(event) ? 'cancelled' : filters.success(event) ? 'success' : 'failure'
+  const label = event.kind === 'error' ? t('前端异常') : cancelled(event) ? t('请求取消') :
+    event.networkError ? t('网络错误') : (failed(event) ? t('请求失败') : t('请求成功')) + ' · ' + event.status
+  return [...event.trail, { action, timestamp: event.timestamp, label }]
 }
 
 function stepText(step) {
-  if (step.action === 'failure') return step.label
+  if (!stepTypes[step.action][0]) return step.label
   const [zh, en] = stepTypes[step.action]
   if (step.action === 'page') return pick(zh, en) + ' ' + step.label
   const name = step.label.replace(/^(按钮|选项|下拉框|链接|输入框|选项卡)(?= #\d+$)/, t)
@@ -296,7 +384,8 @@ function buildMarkdownReport(title, metaLines, events) {
   for (const line of metaLines) if (line) lines.push('- ' + reportText(line))
   lines.push('')
   events.forEach((event, idx) => {
-    const timeStr = new Date(event.timestamp).toLocaleString(locale, { hourCycle: 'h23' }) + ' (' + formatClockMs(event.timestamp) + ')'
+    const at = event.recall ? event.startedAt ?? event.timestamp : event.timestamp
+    const timeStr = new Date(at).toLocaleString(locale, { hourCycle: 'h23' }) + ' (' + formatClockMs(at) + ')'
     if (event.kind === 'request') {
       const url = new URL(event.url)
       const statusText = event.networkError || ('HTTP ' + (event.status ?? t('未知')))
@@ -318,13 +407,18 @@ function buildMarkdownReport(title, metaLines, events) {
       lines.push('', `### ${t('错误栈')}`, fence, stack, fence)
     }
     if (event.trail?.length) {
-      const end = event.kind === 'error' ? t('前端异常') : event.networkError ? t('网络错误') : t('请求失败') + ' · ' + event.status
-      const rows = [...event.trail, { action: 'failure', timestamp: event.timestamp, label: end }]
+      const rows = trailRows(event)
+      const base = trailDeltaBase(event)
       lines.push('', `### ${t('操作轨迹')}`)
       for (const step of rows) {
-        const delta = step.action === 'failure' ? '' : ` (${formatDelta(step.timestamp, event.timestamp)})`
+        const delta = step === rows.at(-1) ? '' : ` (${formatDelta(step.timestamp, base)})`
         lines.push(`- \`${formatClockMs(step.timestamp)}\`${delta} ${reportText(stepText(step))}`)
       }
+    }
+    for (const [key, label] of [['query', 'URL 查询参数'], ['requestBody', '请求体']]) {
+      if (!event[key]) continue
+      const fence = codeFence(event[key])
+      lines.push('', '### ' + t(label), fence, event[key], fence)
     }
     if (event.responseBody) {
       const lang = event.responseBody.startsWith('{') || event.responseBody.startsWith('[') ? 'json' : ''
@@ -353,8 +447,7 @@ function safeFileSlug(text) {
 function trailDetails(event) {
   const details = disclosure('trail', t('操作轨迹'))
   details.firstElementChild.append(element('span', 'step-count', pick(event.trail.length + ' 步', '(' + event.trail.length + ')')))
-  const end = event.kind === 'error' ? t('前端异常') : event.networkError ? t('网络错误') : t('请求失败') + ' · ' + event.status
-  const rows = [...event.trail, { action: 'failure', timestamp: event.timestamp, label: end }]
+  const rows = trailRows(event)
   const steps = element('ol', 'steps')
   const copy = copyButton(() => {
     const lines = rows.map(step => clock.format(step.timestamp) + '  ' + stepText(step))
@@ -363,6 +456,7 @@ function trailDetails(event) {
   details.append(copy, steps)
   // Don't build up to 2,000 hidden timeline rows when opening a busy tab.
   details.addEventListener('toggle', () => {
+    const base = trailDeltaBase(event)
     for (const step of rows) {
       const row = element('li', 'step ' + step.action)
       const time = element('time', '', clock.format(step.timestamp))
@@ -372,8 +466,8 @@ function trailDetails(event) {
       marker.append(icon(stepTypes[step.action][2]))
       const labelNode = element('span', 'step-label', stepText(step))
       row.append(time, marker, labelNode)
-      if (step.action !== 'failure') {
-        const delta = element('span', 'step-delta', formatDelta(step.timestamp, event.timestamp))
+      if (step !== rows.at(-1)) {
+        const delta = element('span', 'step-delta', formatDelta(step.timestamp, base))
         delta.title = formatClockMs(step.timestamp)
         row.append(delta)
       }
@@ -384,7 +478,7 @@ function trailDetails(event) {
 }
 
 function locateEvent(target) {
-  const view = snapshot ? savedView : liveView
+  const view = activeView()
   let changed = false
   if (!filters[view.type](target) || !matchesQuery(target, view.query)) {
     view.query = ''
@@ -443,7 +537,23 @@ function updateRelated(card, event) {
   }
 }
 
-function eventCard(event, expanded) {
+function setupPathScroll(meta, endpoint) {
+  const text = element('span', 'path-text')
+  text.append(...endpoint.childNodes)
+  endpoint.append(text)
+  meta.classList.add('request-meta')
+
+  function measure() {
+    if (meta.parentElement.open) return
+    const overflow = endpoint.scrollWidth - endpoint.clientWidth
+    text.classList.toggle('can-pan', overflow > 0)
+    if (overflow > 0) endpoint.style.setProperty('--path-time', Math.min(10000, Math.max(3200, overflow * 32)) + 'ms')
+  }
+  meta.addEventListener('pointerenter', measure)
+  meta.addEventListener('focus', measure)
+}
+
+function eventCard(event, expanded, saved = !!snapshot) {
   const card = element('li', 'event')
   card.dataset.id = event.id
   const record = element('details', 'record')
@@ -452,14 +562,14 @@ function eventCard(event, expanded) {
   const body = element('div', 'event-body')
   record.append(meta, body)
   card.append(record)
-  const date = new Date(event.timestamp)
+  const date = new Date(event.recall ? event.startedAt ?? event.timestamp : event.timestamp)
   const time = element('time', '', clock.format(date))
   time.dateTime = date.toISOString()
-  time.title = date.toLocaleString(locale) + ' (' + formatClockMs(event.timestamp) + ')'
+  time.title = date.toLocaleString(locale) + ' (' + formatClockMs(date.valueOf()) + ')'
 
   if (event.kind === 'request') {
     const url = new URL(event.url)
-    const slowOnly = slow(event) && !failed(event)
+    const slowOnly = !event.recall && slow(event) && !failed(event)
     const badge = element('span', 'event-type')
     if (slowOnly) {
       badge.classList.add('slow')
@@ -468,6 +578,10 @@ function eventCard(event, expanded) {
       badge.classList.add('cancelled')
       record.classList.add('cancelled')
       badge.textContent = pick('取消', 'Canceled')
+    } else if (event.recall && !failed(event)) {
+      badge.classList.add('success')
+      record.classList.add('success')
+      badge.textContent = event.status
     } else {
       badge.textContent = event.status || t('网络')
       badge.title = event.status ? 'HTTP ' + event.status : t('网络失败')
@@ -479,6 +593,7 @@ function eventCard(event, expanded) {
     }
     if (url.pathname.length > 28) meta.classList.add('long-path')
     endpoint.title = event.method + ' ' + event.url
+    setupPathScroll(meta, endpoint)
     meta.append(badge, element('span', 'method', event.method), endpoint)
     if (slowOnly) {
       const elapsed = element('span', 'elapsed', (event.durationMs / 1000).toFixed(1) + ' s')
@@ -500,7 +615,14 @@ function eventCard(event, expanded) {
     if (slowOnly) {
       sub.append(element('span', 'http-status', 'HTTP ' + event.status), time)
     } else meta.append(time)
-    body.append(sub)
+    if (event.recall) {
+      if (Number.isFinite(event.responseBytes)) {
+        const n = event.responseBytes
+        sub.append(element('span', 'size', n < 1024 ? n + ' B' : (n / 1024).toFixed(1) + ' KiB'))
+      }
+      meta.append(sub)
+      body.append(element('span', 'request-page', t('页面') + ' · ' + event.page))
+    } else body.append(sub)
     if (event.networkError) {
       const reason = cancelled(event) ? t('请求已取消，无响应正文') : t('网络错误，无响应正文')
       body.append(element('p', 'network-error', reason + ' · ' + event.networkError))
@@ -529,9 +651,25 @@ function eventCard(event, expanded) {
   meta.append(icon('chevron-down'))
   if (event.traceId) body.append(traceDetails(event))
   if (event.trail?.length) body.append(trailDetails(event))
-  if (failed(event) && !event.networkError) body.append(responseDetails(event))
+  if (event.query) {
+    const items = event.query.split('\n').filter(Boolean).length
+    body.append(bodyDetails('query', t('URL 查询参数'), event.query, pick(items + ' 项', '(' + items + ')')))
+  }
+  if (event.requestBody) {
+    const bytes = Number.isFinite(event.requestBodyBytes) ? event.requestBodyBytes : textEncoder.encode(event.requestBody).length
+    body.append(bodyDetails('request-body', t('请求体'), event.requestBody, formatBytes(bytes)))
+  } else if (event.requestBodyReason) body.append(element('p', 'hint no-response', t('请求体') + ' · ' + t(event.requestBodyReason)))
+  if ((event.recall || failed(event)) && !event.networkError) body.append(responseDetails(event))
   const actions = element('div', 'incident-actions')
-  actions.append(element('span', 'related'), copyButton(() => incidentText(event), t('现场摘要')))
+  actions.append(element('span', 'related'))
+  if (!saved && (event.recall || current.recallEnabled)) {
+    const action = element('button', 'recall-action', event.recall ? t('保存此请求') : t('回溯前 60 秒'))
+    action.type = 'button'
+    action.prepend(icon(event.recall ? 'bookmark-plus' : 'history'))
+    action.addEventListener('click', () => event.recall ? saveRecall([event]) : switchMode(true, { at: event.timestamp, label: anchorLabel(event) }))
+    actions.append(action)
+  }
+  actions.append(copyButton(() => incidentText(event), t('现场摘要')))
   body.append(actions)
   return card
 }
@@ -583,9 +721,8 @@ function renderEvents(events, view) {
     let shown = 0
     let hidden = 0
     for (const event of items) {
-      const card = cards.get(event.id) ?? eventCard(event,
-        event === firstFailure || event === firstError || event === firstCancelled)
-      cards.set(event.id, card)
+      const card = cardFor(view, event, event === firstFailure || event === firstError || event === firstCancelled)
+      updateMatchHint(card, event, view.query)
       if (event.traceId) updateRelated(card, event)
       if (view.type === 'all' && cancelled(event)) place(muted.lastElementChild, card, hidden++)
       else place(normal, card, shown++)
@@ -598,14 +735,166 @@ function renderEvents(events, view) {
   for (const node of sections.values()) node.remove()
 }
 
+function byRequestStart(a, b) {
+  return (b.startedAt ?? b.timestamp) - (a.startedAt ?? a.timestamp)
+}
+
+// Keep only disclosure names when releasing a view's cached bodies.
+function releaseCards(view) {
+  for (const [id, card] of view.cards) {
+    view.disclosures.set(id, [...card.querySelectorAll('details[open]')].map(node => node.classList[0]))
+  }
+  view.cards.clear()
+}
+
+function cardFor(view, event, expanded = false) {
+  if (view.cards.has(event.id)) return view.cards.get(event.id)
+  const open = view.disclosures.get(event.id)
+  const card = eventCard(event, open ? open.includes('record') : expanded)
+  if (open) {
+    for (const detail of card.querySelectorAll('.event-body details')) detail.open = open.includes(detail.classList[0])
+    view.disclosures.delete(event.id)
+  }
+  view.cards.set(event.id, card)
+  return card
+}
+
+function renderTimeline(events, view) {
+  // Group by the last recorded interaction, without assuming it caused the request.
+  const items = [...events].sort(byRequestStart)
+  const visible = new Set(items.map(event => event.id))
+  for (const [id, card] of view.cards) if (!visible.has(id)) card.remove()
+  for (const row of timeline.querySelectorAll('.action-marker')) row.remove()
+  let index = 0
+  let lastStep
+  const grouped = items.some(event => event.trail?.length)
+  for (const event of items) {
+    const step = event.trail?.at(-1)
+    if (step) {
+      if (!lastStep || step.timestamp !== lastStep.timestamp || step.label !== lastStep.label || step.action !== lastStep.action) {
+        const marker = element('li', 'action-marker')
+        marker.append(icon(stepTypes[step.action][2]), element('span', '', stepText(step)), element('time', '', clock.format(step.timestamp)))
+        place(timeline, marker, index++)
+      }
+    } else if (grouped && (lastStep || index === 0)) {
+      const marker = element('li', 'action-marker unattributed')
+      marker.append(icon('clock-3'), element('span', '', t('无关联操作')))
+      place(timeline, marker, index++)
+    }
+    lastStep = step
+    const card = cardFor(view, event)
+    updateMatchHint(card, event, view.query)
+    place(timeline, card, index++)
+  }
+}
+
+function switchMode(recall, anchor) {
+  if (busy || snapshot || !current.enabled || recall === recallActive) return
+  activeView().scroll = window.scrollY
+  recallActive = recall
+  if (anchor) recallView = { ...newView(''), anchor }
+  if (!recall) {
+    releaseCards(recallView)
+    delete current.recallEvents
+  }
+  list.replaceChildren()
+  timeline.replaceChildren()
+  showSettings(false)
+  feedback('')
+  renderRecords()
+  const tab = byId(recall ? 'recall-tab' : 'incidents-tab')
+  tab.focus({ preventScroll: true })
+  // On re-entry the timeline has no rows until the worker returns its data.
+  if (recall) recallView.restoreScroll = true
+  else window.scrollTo(0, liveView.scroll)
+  void refresh()
+}
+
+byId('incidents-tab').addEventListener('click', () => switchMode(false))
+byId('recall-tab').addEventListener('click', () => switchMode(true))
+byId('mode-tabs').addEventListener('keydown', event => {
+  if (!['Home', 'End', 'ArrowLeft', 'ArrowRight'].includes(event.key)) return
+  event.preventDefault()
+  switchMode(event.key === 'End' || (event.key !== 'Home' && !recallActive))
+})
+byId('enable-recall').addEventListener('click', () => {
+  void updateSite({
+    type: 'set-recall', enabled: true,
+    trailEnabled: !current.trailEnabled && byId('recall-trail-option').checked,
+    queryEnabled: byId('recall-query-option').checked
+  }, t('已开启本站请求回溯。'))
+})
+byId('dismiss-recall-pressure').addEventListener('click', () => {
+  byId('recall-pressure').hidden = true
+})
+byId('recall-query').addEventListener('change', event => {
+  void updateSite({ type: 'set-recall-query', enabled: event.target.checked }, t('已更新回溯设置，仅影响新请求。'))
+})
+byId('disable-recall').addEventListener('click', () => {
+  confirmAction(t('关闭本站请求回溯？'), t('将清空所有标签页中本站的临时回溯。现场记录和已保存现场不受影响。'),
+    t('关闭回溯'), { type: 'set-recall', enabled: false })
+})
+function clearRecallWindow() {
+  delete recallView.anchor
+  renderRecords()
+  byId('recall-tab').focus()
+}
+byId('recall-window').addEventListener('click', clearRecallWindow)
+byId('clear-window-btn').addEventListener('click', () => {
+  recallView.page = recallView.query = ''
+  recallView.type = 'all'
+  clearRecallWindow()
+})
+
+function renderMode(recalling, intro) {
+  for (const tab of byId('mode-tabs').children) {
+    const selected = recallActive === (tab.id === 'recall-tab')
+    tab.setAttribute('aria-selected', String(selected))
+    tab.tabIndex = selected ? 0 : -1
+  }
+  const liveRecall = !snapshot && recallActive
+  list.hidden = recalling
+  byId('recall-events').hidden = !recalling || intro
+  byId('recall-intro').hidden = !intro
+  byId('recall-trail-row').hidden = !!current.trailEnabled
+  byId('recall-controls').hidden = !liveRecall || intro
+  byId('recall-query').checked = !!current.queryEnabled
+  const range = byId('recall-window')
+  const anchor = liveRecall ? recallView.anchor : null
+  range.hidden = !anchor
+  if (anchor) {
+    const at = clock.format(typeof anchor === 'object' ? anchor.at : anchor)
+    const label = anchor.label || ''
+    const time = pick(at + ' 前 60 秒', '60s before ' + at)
+    range.replaceChildren(element('span', 'window-text', time), icon('x'))
+    if (label) range.prepend(element('span', 'window-source', label), ' · ')
+    range.title = [label, time, pick('移除时间限制', 'Clear time filter')].filter(Boolean).join(' · ')
+  }
+  byId('success-filter').hidden = !recalling
+  types.querySelector('input[value="error"]').parentElement.hidden = recalling
+  byId('records-heading').querySelector('h2').textContent = recalling ? t('请求时间线') : t('现场记录')
+  byId('save-snapshot').lastChild.nodeValue = liveRecall ? t('保存结果') : t('保存现场')
+  const clear = byId('clear-events')
+  clear.title = liveRecall ? t('清空所选页面的回溯') : t('清空记录')
+  clear.setAttribute('aria-label', clear.title)
+  keywordInput.placeholder = recalling ? t('搜索接口、操作、请求体或响应…') : t('搜索路径、状态码、Trace ID 或报错…')
+}
+
 function pageScope() {
-  const page = (snapshot ? savedView : liveView).page
+  const page = activeView().page
   return page === followPage ? current.page : page || null
 }
 
 function renderRecords() {
-  const state = snapshot || current
-  const view = snapshot ? savedView : liveView
+  const state = activeState()
+  const view = activeView()
+  const recalling = snapshot ? !!snapshot.recall : recallActive
+  const intro = !snapshot && recallActive && !state.recallEnabled
+  renderMode(recalling, intro)
+  if (intro) {
+    byId('filters').hidden = byId('records-heading').hidden = byId('empty').hidden = true
+    return
+  }
   const canRead = !!snapshot || state.enabled
   const paths = new Set(state.page ? [state.page] : [])
   const pathCounts = new Map()
@@ -615,8 +904,11 @@ function renderRecords() {
     pathCounts.set(event.page, (pathCounts.get(event.page) || 0) + 1)
     retained.set(event.id, event)
   }
+  if (!recalling || state.recallEvents) {
+    for (const id of view.disclosures.keys()) if (!retained.has(id)) view.disclosures.delete(id)
+  }
   for (const [id, card] of view.cards) {
-    if (!retained.has(id) || (!retained.get(id).responseBody && card.querySelector('.body-preview') && retained.get(id).kind === 'request')) {
+    if (!retained.has(id) || (!retained.get(id).responseBody && card.querySelector('.response .body-preview') && retained.get(id).kind === 'request')) {
       card.remove()
       view.cards.delete(id)
     }
@@ -656,33 +948,40 @@ function renderRecords() {
   byId('records-heading').hidden = !canRead
   byId('filters').hidden = !canRead
   byId('record-actions').hidden = !!snapshot || !state.enabled
-  byId('clear-events').disabled = byId('save-snapshot').disabled = busy || scoped.length === 0
+  const clearableCount = recalling && !snapshot
+    ? (current.recallEvents ?? []).filter(event => !page || event.page === page).length
+    : scoped.length
+  byId('clear-events').disabled = busy || clearableCount === 0
+  byId('save-snapshot').disabled = busy || !(recalling ? visible : scoped).length
   byId('export-live').disabled = busy || visible.length === 0
   byId('copy-report').disabled = byId('export-snapshot').disabled = visible.length === 0
   byId('count').textContent = recordCount(visible.length)
   const empty = byId('empty-text')
   byId('empty').hidden = visible.length > 0
   const hasQuery = Boolean(view.query.trim())
+  byId('clear-window-btn').hidden = !canRead || !recalling || !!snapshot || !view.anchor || hasQuery || visible.length > 0
   byId('clear-search-btn').hidden = !canRead || !hasQuery
-  byId('show-all').hidden = !canRead || hasQuery || scoped.length > 0 || !state.events.length
-  byId('reload-tab').hidden = !canRead || !!snapshot || hasQuery || state.paused || state.events.length > 0
+  byId('show-all').hidden = !canRead || !!view.anchor || hasQuery || scoped.length > 0 || !state.events.length
+  byId('reload-tab').hidden = recalling || !canRead || !!snapshot || hasQuery || state.paused || state.events.length > 0
   if (!state.origin) empty.textContent = t('请打开 HTTP 或 HTTPS 网页。')
   else if (!canRead) empty.textContent = t('启用后自动记录本站的失败请求、慢请求和页面异常，包括跨域接口请求。')
   else if (hasQuery && !searched.length) empty.textContent = pick(
     '没有匹配「' + view.query.trim() + '」的记录。',
     'No records match “' + view.query.trim() + '”.')
   else if (scoped.length) empty.textContent = pick(
-    '该类型暂无记录。所选页面共 ' + scoped.length + ' 条。' + (snapshot ? '' : '保存和清空包含全部类型。'),
-    'No matches in ' + recordCount(scoped.length) + '.' + (snapshot ? '' : ' Save and clear apply to all types.'))
+    '该类型暂无记录。所选页面共 ' + scoped.length + ' 条。' + (snapshot || recalling ? '' : '保存和清空包含全部类型。'),
+    'No matches in ' + recordCount(scoped.length) + '.' + (snapshot || recalling ? '' : ' Save and clear apply to all types.'))
   else if (state.events.length) empty.textContent = pick('该页面暂无记录，其他页面有 ' + state.events.length + ' 条。',
     'No records for this page. Other pages have ' + recordCount(state.events.length) + '.')
   else if (state.paused) empty.textContent = t('采集已暂停。继续采集后可记录新事件。')
+  else if (recalling) empty.textContent = view.anchor ? t('这段时间内没有可回溯的请求。') : t('暂无请求。请在网页上执行查询等操作，关闭侧栏后也会继续记录。')
   else empty.textContent = t('请重现刚才的操作。如果异常发生在页面加载时，请刷新一次。')
-  renderEvents(visible, view)
+  if (recalling) renderTimeline(visible, view)
+  else renderEvents(visible, view)
 }
 
 function changeFilters(page, type) {
-  const view = snapshot ? savedView : liveView
+  const view = activeView()
   view.page = page
   view.type = type
   renderRecords()
@@ -692,12 +991,12 @@ function changeFilters(page, type) {
 pages.addEventListener('change', () => changeFilters(pages.value, types.querySelector(':checked').value))
 types.addEventListener('change', event => changeFilters(pages.value, event.target.value))
 keywordInput.addEventListener('input', () => {
-  const view = snapshot ? savedView : liveView
+  const view = activeView()
   view.query = keywordInput.value
   renderRecords()
 })
 function clearSearch() {
-  const view = snapshot ? savedView : liveView
+  const view = activeView()
   view.query = ''
   keywordInput.value = ''
   renderRecords()
@@ -730,6 +1029,7 @@ function renderEnabledSites(enabledSites = []) {
     host.title = item.origin
     info.append(host)
     if (item.trailEnabled) info.append(element('span', 'site-tag', t('轨迹')))
+    if (item.recallEnabled) info.append(element('span', 'site-tag', pick('回溯', 'History')))
     const remove = element('button', 'square danger')
     remove.type = 'button'
     const label = pick('停用 ' + new URL(item.origin).host, 'Disable ' + new URL(item.origin).host)
@@ -758,8 +1058,23 @@ function render(state) {
   if (reset) {
     showSettings(false)
     liveView = newView(followPage)
+    recallActive = false
+  }
+  if (reset || state.recallEnabled !== current.recallEnabled) {
+    recallView = newView('')
+    byId('recall-options').open = false
+    byId('recall-pressure').hidden = true
+    byId('recall-query-option').checked = byId('recall-trail-option').checked = false
+    if (!reset) releaseCards(liveView)
+    if (!snapshot && byId('history').hidden) {
+      if (dialog.open && current.recallEnabled && !state.recallEnabled) dialog.close()
+      list.replaceChildren()
+      timeline.replaceChildren()
+    }
   }
   current = state
+  byId('mode-tabs').hidden = !state.enabled
+  byId('recall-tab').classList.toggle('enabled', !!state.recallEnabled)
   byId('site').textContent = state.origin ? new URL(state.origin).host : t('当前页面不可用')
   byId('site').title = state.origin || ''
   const warning = byId('storage-warning')
@@ -800,13 +1115,17 @@ function render(state) {
     list.replaceChildren()
   }
   renderRecords()
+  if (recallActive && recallView.restoreScroll && state.recallEvents) {
+    delete recallView.restoreScroll
+    window.scrollTo(0, recallView.scroll)
+  }
 }
 
 async function refresh() {
   const version = ++readVersion
   try {
     const [tab] = await chrome.tabs.query({ active: true, currentWindow: true })
-    const state = tab?.id == null ? {} : await message({ type: 'panel-state', tabId: tab.id })
+    const state = tab?.id == null ? {} : await message({ type: 'panel-state', tabId: tab.id, includeRecall: recallActive })
     if (version === readVersion) render({ tabId: tab?.id, events: [], enabledSites: [], ...state })
   } catch (error) {
     if (version !== readVersion) return
@@ -827,7 +1146,7 @@ async function updateSite(payload, successMessage) {
   if (busy) return
   busy = true
   const { tabId, origin } = current
-  const controls = byId('live').querySelectorAll('button, input, select')
+  const controls = document.querySelectorAll('#live :is(button, input, select), #recall-intro :is(button, input), #recall-controls :is(button, input)')
   for (const control of controls) control.disabled = true
   try {
     await message({ tabId, origin, ...payload })
@@ -882,8 +1201,16 @@ byId('slow-threshold').addEventListener('change', async event => {
   }
 })
 
+function snapshotRequestLabel(item) {
+  if (item.requestLabel) return item.requestLabel
+  if (item.events?.length === 1 && item.events[0].recall) {
+    return item.events[0].method + ' ' + new URL(item.events[0].url).pathname
+  }
+  return ''
+}
+
 function snapshotName(item) {
-  return item.note || item.origin + (item.page || ' · ' + t('全部页面'))
+  return item.note || snapshotRequestLabel(item) || item.origin + (item.page || ' · ' + t('全部页面'))
 }
 
 function savedTime(item) {
@@ -900,6 +1227,7 @@ function expiryMeta(createdAt) {
 function breakdownText(b) {
   if (!b) return ''
   const parts = []
+  if (b.success) parts.push(pick('成功 ' + b.success, b.success + ' successful'))
   if (b.failure) parts.push(pick('失败 ' + b.failure, b.failure + ' failed'))
   if (b.error) parts.push(pick('异常 ' + b.error, b.error + (b.error === 1 ? ' error' : ' errors')))
   if (b.slow) parts.push(pick('慢请求 ' + b.slow, b.slow + ' slow'))
@@ -918,6 +1246,7 @@ function renderHistoryToggle() {
 
 function showView(view) {
   list.replaceChildren()
+  timeline.replaceChildren()
   byId('history').hidden = view !== 'history'
   byId('live').hidden = view !== 'live'
   byId('snapshot').hidden = view !== 'snapshot'
@@ -932,7 +1261,7 @@ function showView(view) {
 
 async function showHistory() {
   const version = ++historyVersion
-  if (!byId('live').hidden) liveView.scroll = window.scrollY
+  if (!byId('live').hidden) activeView().scroll = window.scrollY
   snapshot = null
   savedView = null
   showView('history')
@@ -948,8 +1277,13 @@ async function showHistory() {
       const row = element('li', 'saved-item')
       const open = element('button', 'open-snapshot')
       open.type = 'button'
-      open.append(element('strong', '', snapshotName(item)))
-      if (item.note) open.append(element('span', 'hint', item.origin + (item.page || ' · ' + t('全部页面'))))
+      const headingRow = element('span', 'saved-heading')
+      headingRow.append(element('strong', '', snapshotName(item)))
+      if (item.recall) headingRow.append(element('span', 'site-tag', pick('回溯', 'History')))
+      open.append(headingRow)
+      if (item.note || snapshotRequestLabel(item)) {
+        open.append(element('span', 'hint', item.origin + (item.page || ' · ' + t('全部页面'))))
+      }
       const summaryParts = [savedTime(item), recordCount(item.count)]
       const stats = breakdownText(item.breakdown)
       if (stats) summaryParts.push(stats)
@@ -977,7 +1311,11 @@ async function showHistory() {
 
 function renderSnapshotInfo() {
   byId('snapshot-title').textContent = snapshotName(snapshot)
-  byId('snapshot-source').textContent = snapshot.note ? snapshot.origin + (snapshot.page || ' · ' + t('全部页面')) : ''
+  const tag = byId('snapshot-tag')
+  tag.hidden = !snapshot.recall
+  tag.textContent = pick('回溯', 'History')
+  byId('snapshot-source').textContent = (snapshot.note || snapshotRequestLabel(snapshot))
+    ? snapshot.origin + (snapshot.page || ' · ' + t('全部页面')) : ''
   const expiry = expiryMeta(snapshot.createdAt)
   byId('snapshot-time').textContent = pick('保存于 ', 'Saved ') + savedTime(snapshot) + ' · ' + expiry.text
   byId('snapshot-env').textContent = snapshot.environment
@@ -987,7 +1325,7 @@ async function openSnapshot(id, direct = false) {
   try {
     const response = await message({ type: 'get-snapshot', id })
     if (!direct && byId('history').hidden) return
-    if (!byId('live').hidden) liveView.scroll = window.scrollY
+    if (!byId('live').hidden) activeView().scroll = window.scrollY
     snapshot = response.snapshot
     savedView = newView(snapshot.page || '')
     renderSnapshotInfo()
@@ -1005,7 +1343,7 @@ byId('history-toggle').addEventListener('click', () => {
   savedView = null
   showView('live')
   renderRecords()
-  window.scrollTo(0, liveView.scroll)
+  window.scrollTo(0, activeView().scroll)
 })
 byId('back-to-history').addEventListener('click', () => {
   void showHistory()
@@ -1048,12 +1386,12 @@ byId('note-edit-form').addEventListener('submit', async event => {
 })
 
 function currentReportEvents() {
-  const state = snapshot || current
-  const view = snapshot ? savedView : liveView
+  const state = activeState()
+  const view = activeView()
   const page = pageScope()
-  const scoped = state.events.filter(event => !page || event.page === page)
-  const searched = view.query.trim() ? scoped.filter(event => matchesQuery(event, view.query)) : scoped
-  return searched.filter(filters[view.type])
+  const matches = state.events.filter(event => (!page || event.page === page) &&
+    filters[view.type](event) && matchesQuery(event, view.query))
+  return (snapshot ? snapshot.recall : recallActive) ? matches.sort(byRequestStart) : matches
 }
 
 function snapshotMarkdown() {
@@ -1092,10 +1430,11 @@ byId('export-live').addEventListener('click', () => {
   if (!events.length) return
   const page = pageScope()
   const scope = current.origin + (page || ' · ' + t('全部页面'))
+  const hasStacks = events.some(event => event.stack)
   confirmAction(t('导出 Markdown'), scope + '\n' + pick(
-    '导出当前筛选的 ' + recordCount(events.length) + '记录，包含已有的错误栈。分享前请检查敏感信息。',
-    'Export ' + recordCount(events.length) + ' matching the current filters, including available stacks. Check for sensitive data before sharing.'),
-    pick('导出', 'Export'), { type: 'export-live', events, page })
+    '导出当前筛选的 ' + recordCount(events.length) + '记录' + (hasStacks ? '，包含已有的错误栈' : '') + '。分享前请检查敏感信息。',
+    'Export ' + recordCount(events.length) + ' matching the current filters' + (hasStacks ? ', including available stacks' : '') + '. Check for sensitive data before sharing.'),
+    pick('导出', 'Export'), { type: 'export-live', events, page, recall: recallActive })
 })
 
 function exportLiveReport(origin, page, events) {
@@ -1121,6 +1460,13 @@ function confirmAction(title, detail, submit, payload) {
   byId('note-row').hidden = !saving
   const include = byId('include-responses')
   include.checked = false
+  const queryCount = payload.recall ? (payload.events?.filter(event => event.query).length ?? 0) : 0
+  const reqBodyCount = payload.recall ? (payload.events?.filter(event => event.requestBody).length ?? 0) : 0
+  byId('query-option').hidden = !queryCount
+  byId('query-count').textContent = pick('（' + queryCount + ' 条）', ' (' + queryCount + ')')
+  byId('request-body-option').hidden = !reqBodyCount
+  byId('request-body-count').textContent = pick('（' + reqBodyCount + ' 条）', ' (' + reqBodyCount + ')')
+  byId('include-query').checked = byId('include-request-body').checked = false
   const responses = payload.events?.filter(event => event.responseBody).length ?? 0
   byId('response-option').hidden = !responses
   byId('response-choice').textContent = exporting ? pick('附带响应正文', 'Include response bodies') : t('同时保存响应正文')
@@ -1131,6 +1477,7 @@ function confirmAction(title, detail, submit, payload) {
   byId('trail-choice').textContent = exporting ? pick('附带操作轨迹', 'Include recent actions') : t('同时保存操作轨迹')
   byId('trail-count').textContent = pick('（' + trailCount + ' 条记录）', ' (' + recordCount(trailCount) + ')')
   note.value = ''
+  note.placeholder = payload.notePlaceholder || t('例如，订单保存失败')
   note.autofocus = saving
   byId('cancel-action').autofocus = !saving
   button.textContent = submit
@@ -1140,9 +1487,15 @@ function confirmAction(title, detail, submit, payload) {
     event.preventDefault()
     button.disabled = true
     try {
+      if (payload.recall) {
+        payload.includeQuery = byId('include-query').checked
+        payload.includeRequestBody = byId('include-request-body').checked
+      }
       if (exporting) {
         const includeTrail = byId('include-trail').checked
-        const events = payload.events.map(({ responseBody, trail, ...record }) => {
+        const events = payload.events.map(({ responseBody, requestBody, query, trail, ...record }) => {
+          if (payload.includeQuery) record.query = query
+          if (payload.includeRequestBody) record.requestBody = requestBody
           if (include.checked) record.responseBody = responseBody
           if (includeTrail) record.trail = trail
           return record
@@ -1179,8 +1532,11 @@ function confirmAction(title, detail, submit, payload) {
               false,
               result.id ? { label: t('立即查看'), onClick: () => void openSnapshot(result.id, true) } : null
             )
-          } else if (payload.type === 'clear-events') feedback(pick('已清空 ' + result.count + ' 条记录。', 'Cleared ' + recordCount(result.count) + '.'))
-          else feedback(pick('已' + submit + '。', 'Capture disabled for this site.'))
+          } else if (payload.type === 'set-recall') feedback(t('已关闭本站请求回溯。'))
+          else if (payload.type === 'clear-events' || payload.type === 'clear-recall') {
+            if (payload.type === 'clear-recall') byId('recall-pressure').hidden = true
+            feedback(pick('已清空 ' + result.count + ' 条记录。', 'Cleared ' + recordCount(result.count) + '.'))
+          } else feedback(pick('已' + submit + '。', 'Capture disabled for this site.'))
         }
       }
     } catch (error) {
@@ -1192,8 +1548,32 @@ function confirmAction(title, detail, submit, payload) {
   dialog.showModal()
 }
 
+function saveRecall(events) {
+  if (!events.length) return
+  const page = pageScope()
+  const total = recordCount(events.length)
+  const scope = current.origin + (page || ' · ' + t('全部页面'))
+  const notePlaceholder = events.length === 1 ? events[0].method + ' ' + new URL(events[0].url).pathname : ''
+  confirmAction(t('保存现场'), scope + '\n' + pick('将保存 ' + total + '请求。', 'Saving ' + total + '. ') +
+    t('仅保存在本机，7 天后自动删除。'), pick('保存 ', 'Save ') + total, { type: 'save-snapshot', page, events, recall: true, notePlaceholder })
+}
+
 function confirmRecords(saving) {
   const page = pageScope()
+  if (recallActive) {
+    if (saving) return saveRecall(currentReportEvents())
+    const count = (current.recallEvents ?? []).filter(event => !page || page === event.page).length
+    if (!count) return
+    const scope = current.origin + (page || ' · ' + t('全部页面'))
+    const extra = recallView.anchor
+      ? pick('（含 60 秒窗口之外的记录）', ' (including records outside the 60s window)')
+      : ''
+    confirmAction(t('清空请求回溯？'), scope + '\n' + pick(
+      '清空本标签页所选页面范围内的全部 ' + count + ' 条请求' + extra + '，包括筛选隐藏的记录。现场记录和已保存现场不受影响。',
+      'Clear all ' + recordCount(count) + ' in this page range' + extra + ', including hidden results. Records and saved snapshots are kept.'),
+    pick('清空 ', 'Clear ') + recordCount(count), { type: 'clear-recall', page, openedAt: Date.now() })
+    return
+  }
   // A new panel-state replaces the event array. Pin this selection until the
   // dialog closes, even if a busy page pushes older events out of the buffer.
   const events = current.events.filter(event => !page || event.page === page)
@@ -1258,7 +1638,7 @@ function relabelCards(view, state) {
   for (const event of state.events) {
     const old = view.cards.get(event.id)
     if (!old) continue
-    const card = eventCard(event, old.querySelector('.record').open)
+    const card = eventCard(event, old.querySelector('.record').open, view === savedView)
     for (const detail of old.querySelectorAll('.event-body details')) {
       const next = card.querySelector('.' + detail.className)
       if (next) next.open = detail.open
@@ -1273,6 +1653,7 @@ function changeLanguage(preference) {
   feedback('')
   renderHistoryToggle()
   relabelCards(liveView, current)
+  relabelCards(recallView, { events: current.recallEvents ?? [] })
   render(current)
   if (snapshot) {
     relabelCards(savedView, snapshot)
@@ -1300,14 +1681,25 @@ window.addEventListener('languagechange', () => {
   else changeLanguage('auto')
 })
 
-await loadLanguage()
-document.body.hidden = false
+try {
+  await loadLanguage()
+} catch (error) {
+  console.error('Could not initialize the side panel', error)
+  feedback(pick('侧栏加载失败。', 'Could not load the side panel.'), true, {
+    label: pick('重新加载', 'Reload'), onClick: () => location.reload()
+  })
+} finally {
+  document.body.hidden = false
+}
 chrome.tabs.onActivated.addListener(() => { void refresh() })
 chrome.tabs.onUpdated.addListener((tabId, change) => {
   if (tabId === current.tabId && (change.url || change.status)) scheduleRefresh()
 })
 chrome.runtime.onMessage.addListener(message => {
   if (message?.type === 'storage-warning') scheduleRefresh()
+  if (message?.type === 'recall-full' && message.origin === current.origin && message.tabId === current.tabId) {
+    byId('recall-pressure').hidden = false
+  }
 })
 chrome.storage.onChanged.addListener((changes, area) => {
   if (area === 'local' && changes.language) {
@@ -1315,7 +1707,9 @@ chrome.storage.onChanged.addListener((changes, area) => {
     else changeLanguage(changes.language.newValue)
     if (Object.keys(changes).length === 1) return
   }
-  if (area === 'session' && Object.keys(changes).every(key => key === 'actionTrails')) return
+  if (area === 'session' && Object.keys(changes).every(key =>
+    key === 'actionTrails' || key === 'pendingRequests' ||
+    (key.startsWith('recall:') && (!recallActive || !key.startsWith('recall:' + current.tabId + ':'))))) return
   if (area === 'session' || area === 'local') scheduleRefresh()
 })
 void refresh()

@@ -38,14 +38,18 @@ async function transaction(mode, run) {
   })
 }
 
-export function saveSnapshot({ origin, page, note, events, includeResponses = false, includeTrail = false }) {
+export function saveSnapshot({ origin, page, note, events, includeResponses = false, includeTrail = false, includeQuery = false, includeRequestBody = false }) {
   if (!events.length) throw new Error('所选页面暂无可保存的记录。')
   const browser = navigator.userAgent.match(/(?:Edg|Chrome)\/[\d.]+/g)?.pop() ?? 'Chromium'
   const os = navigator.userAgentData?.platform || navigator.platform
   return transaction('readwrite', store => store.add({
     id: crypto.randomUUID(), createdAt: Date.now(), count: events.length,
     origin, page, note: note.trim().slice(0, 100),
-    events: events.map(({ responseBody, trail, ...event }) => {
+    ...(events.some(event => event.recall) && { recall: true }),
+    events: events.map(({ responseBody, requestBody, trail, query, ...event }) => {
+      if (includeRequestBody && requestBody) event.requestBody = requestBody
+      else if (requestBody) event.requestBodyReason = '保存现场时未包含请求体'
+      if (includeQuery && query) event.query = query
       if (responseBody && includeResponses) event.responseBody = responseBody
       else if (responseBody) event.responseReason = '保存现场时未包含响应正文'
       if (includeTrail && trail?.length) event.trail = trail
@@ -72,8 +76,12 @@ export async function listSnapshots() {
         else if (event.kind === 'error') breakdown.error++
         else if (isFailed) breakdown.failure++
         else if (isSlowRequest(event)) breakdown.slow++
+        else if (event.recall) breakdown.success = (breakdown.success ?? 0) + 1
       }
-      summaries.push({ ...summary, breakdown })
+      const requestLabel = events.length === 1 && events[0].recall
+        ? events[0].method + ' ' + new URL(events[0].url).pathname
+        : ''
+      summaries.push({ ...summary, breakdown, ...(requestLabel && { requestLabel }) })
       cursor.continue()
     }
   })
