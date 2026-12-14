@@ -355,5 +355,162 @@ test('Request recall in an isolated browser profile', async t => {
     await send('set-recall', { enabled: true })
     assert.deepEqual((await state()).recallEvents, [])
   })
+
+  const ids = { appId: 'test-app', sessionId: 'session-orders', viewId: 'view-list', actionId: 'action-query' }
+  await t.test('Web RUM uses the initiating context for Fetch, XHR and page errors, even with the panel closed', async () => {
+    assert.equal(lookup.rum, undefined)
+    await panel.close()
+    await site.evaluate(() => {
+      window.ctx = {
+        application: { id: 'test-app' }, session: { id: 'session-orders' },
+        view: { id: 'view-list', url: 'https://site.invalid/?key=PRIVATE_RUM', name: 'PRIVATE_NAME' },
+        userAction: { id: 'action-query' }, user: { id: 'PRIVATE_USER' }
+      }
+      window.DATAFLUX_RUM = {
+        getInternalContext: () => window.ctx, sdkVersion: '3.3.24', isRecording: () => true,
+        getInitConfiguration() { throw new Error('Do not read site secrets') }
+      }
+      const xhr = new XMLHttpRequest()
+      xhr.open('GET', '/rum-xhr')
+      xhr.send()
+      fetch('/failed')
+      window.ctx.view.id = 'view-detail'
+      delete window.ctx.userAction
+      setTimeout(() => { throw new Error('rum-error') }, 0)
+      Promise.reject(new Error('rum-rejection'))
+    })
+    panel = await openPanel()
+    await panel.selectOption('#language', 'en')
+    await panel.locator('html[lang=en] #rum-diagnostics[data-status=linked]').waitFor()
+    const failed = await record('failed')
+    assert.deepEqual(failed.rum, ids)
+    assert.deepEqual((await record('rum-xhr')).rum, ids)
+    await panel.waitForFunction(() => document.querySelectorAll('#events .exception .rum').length === 2)
+    const data = await state()
+    assert.deepEqual(data.events.find(e => e.traceId === 'failed').rum, ids)
+    for (const type of ['error', 'unhandledrejection']) {
+      const error = data.events.find(e => e.errorType === type)
+      assert.deepEqual(error.rum, { appId: ids.appId, sessionId: ids.sessionId, viewId: 'view-detail' })
+    }
+    assert.doesNotMatch(JSON.stringify(data), /PRIVATE_/)
+  })
+
+  await t.test('Web RUM diagnostics and per-event copies stay separate from summaries and optional exports', async () => {
+    await panel.evaluate(() => Object.defineProperty(navigator.clipboard, 'writeText', {
+      value: async text => { window.copied = text }
+    }))
+    const copied = () => panel.evaluate(() => window.copied)
+    await panel.locator('#rum-diagnostics summary').click()
+    await panel.locator('#copy-rum-diagnostics').click()
+    assert.match(await copied(), /3\.3\.24[\s\S]*Recording[\s\S]*view-detail/)
+    await panel.locator('#rum-diagnostics summary').click()
+    const row = panel.locator('#events .event:has(.failure)')
+    await row.locator('.rum summary').click()
+    await row.locator('.copy-rum').click()
+    for (const id of Object.values(ids)) assert.ok((await copied()).includes(id))
+    await row.locator('.copy-incident').click()
+    assert.doesNotMatch(await copied(), /session-orders|action-query/)
+    await panel.locator('#recall-tab').click()
+    await panel.fill('#keyword-filter', ids.actionId)
+    await panel.locator('#recall-events .rum').first().waitFor({ state: 'attached' })
+    assert.equal(await panel.locator('#recall-events .rum').count(), 2)
+    for (const include of [true, false]) {
+      await panel.click('#export-live')
+      assert.equal(await panel.isChecked('#include-rum'), false)
+      if (include) await panel.check('#include-rum')
+      const [download] = await Promise.all([panel.waitForEvent('download'), panel.click('#confirm-action')])
+      const md = await readFile(await download.path(), 'utf8')
+      assert.equal(md.includes(ids.sessionId), include)
+      assert.equal(md.includes(ids.actionId), include)
+      assert.doesNotMatch(md, /PRIVATE_/)
+    }
+    await panel.click('#save-snapshot')
+    assert.equal(await panel.isChecked('#include-rum'), false)
+    await panel.check('#include-rum')
+    await panel.fill('#snapshot-note', 'RUM snapshot')
+    await panel.click('#confirm-action')
+    await panel.locator('#action-dialog').waitFor({ state: 'hidden' })
+    await panel.click('#history-toggle')
+    await panel.locator('.open-snapshot').filter({ hasText: 'RUM snapshot' }).click()
+    await panel.locator('#report-rum').waitFor()
+    assert.equal(await panel.locator('#recall-events .rum').count(), 2)
+    await panel.click('#copy-report')
+    assert.doesNotMatch(await copied(), /session-orders/)
+    await panel.check('#report-rum')
+    await panel.click('#copy-report')
+    assert.match(await copied(), /Web RUM Action ID: `action-query`/)
+    await panel.click('#history-toggle')
+    const plain = await send('save-snapshot', { page: null, events: (await state()).events })
+    const { snapshot } = await send('get-snapshot', { id: plain.id })
+    assert.ok(snapshot.events.every(e => !e.rum))
+  })
+
+  await t.test('concurrent requests can share a RUM view without guessing the action or response', async () => {
+    await site.evaluate(() => {
+      window.ctx.userAction = { id: 'same-click' }
+      fetch('/same-click')
+      fetch('/same-click')
+      for (const action of ['first', 'second']) {
+        window.ctx.userAction = { id: action }
+        fetch('/shared')
+      }
+      fetch('/different-views')
+      window.ctx.view.id = 'view-next'
+      fetch('/different-views')
+    })
+    const view = { appId: ids.appId, sessionId: ids.sessionId, viewId: 'view-detail' }
+    const expected = {
+      'same-click': { ...view, actionId: 'same-click' },
+      shared: view,
+      'different-views': undefined
+    }
+    await panel.waitForFunction(async ({ tabId, traces }) => {
+      const data = await chrome.runtime.sendMessage({ type: 'panel-state', tabId, includeRecall: true })
+      return traces.every(trace => data.recallEvents.filter(e => e.traceId === trace).length === 2)
+    }, { tabId, traces: Object.keys(expected) })
+    for (const item of (await state()).recallEvents.filter(e => Object.hasOwn(expected, e.traceId))) {
+      assert.deepEqual(item.rum, expected[item.traceId])
+      assert.equal(item.responseBody, undefined)
+    }
+  })
+
+  await t.test('missing, malformed and throwing SDKs cannot break requests or leak context', async () => {
+    await site.evaluate(() => { window.ctx.view.id = 'private?token=PRIVATE_ID' })
+    await fetchPath('/invalid-id')
+    assert.equal((await record('invalid-id')).rum, undefined)
+    await site.evaluate(() => { window.DATAFLUX_RUM.getInternalContext = () => { throw new Error('PRIVATE_ERROR') } })
+    await fetchPath('/unavailable')
+    assert.equal((await record('unavailable')).rum, undefined)
+    await panel.click('#rum-diagnostics summary')
+    await panel.locator('#rum-diagnostics[data-status=detected]').waitFor()
+    assert.equal(await panel.locator('#rum-result code').count(), 0)
+    await site.evaluate(() => { delete window.DATAFLUX_RUM })
+    await panel.click('#check-rum')
+    await panel.locator('#settings-rum-slot [data-status=absent]').waitFor({ state: 'attached' })
+    assert.doesNotMatch(JSON.stringify(await state()), /PRIVATE_/)
+  })
+
+  await t.test('late SDK initialization updates the panel and pause stops context reads', async () => {
+    await site.evaluate(() => {
+      window.ctx.view.id = 'view-late'
+      window.rumReads = 0
+      window.DATAFLUX_RUM = {
+        getInternalContext() { window.rumReads++; return window.ctx },
+        get version() { throw new Error('version unavailable') },
+        isRecording: () => false
+      }
+    })
+    await fetchPath('/failed')
+    await panel.locator('#rum-slot [data-status=linked]').waitFor()
+    assert.match(await panel.locator('#rum-result').textContent(), /view-late/)
+    assert.match(await panel.locator('#rum-result').textContent(), /Not recording/)
+    await panel.click('#pause-capture')
+    await panel.locator('#rum-diagnostics').waitFor({ state: 'hidden' })
+    const reads = await site.evaluate(() => window.rumReads)
+    await fetchPath('/paused-rum')
+    assert.equal(await site.evaluate(() => window.rumReads), reads)
+    await panel.click('#pause-capture')
+    await panel.locator('#rum-slot [data-status=linked]').waitFor()
+  })
   assert.deepEqual(errors, [])
 })

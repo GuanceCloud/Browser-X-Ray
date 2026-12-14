@@ -2,6 +2,7 @@ import { SLOW_REQUEST_MS, isSlowRequest as slow } from './network.js'
 import { redactText } from './responses.js'
 import { SNAPSHOT_RETENTION_MS } from './snapshots.js'
 import { applyLanguage, locale, pick, t } from './i18n.js'
+import { diagnoseRum } from './rum.js'
 
 const byId = id => document.getElementById(id)
 const settingsToggle = byId('settings-toggle')
@@ -25,6 +26,9 @@ function recordCount(n) {
 function formatClockMs(ts) {
   const ms = Math.abs(Math.floor(ts)) % 1000
   return clock.format(ts) + '.' + String(ms).padStart(3, '0')
+}
+function formatDuration(ms) {
+  return ms < 1000 ? ms + ' ms' : (ms / 1000) + ' s'
 }
 function formatDelta(stepTs, eventTs) {
   const diff = eventTs - stepTs
@@ -132,7 +136,10 @@ function feedback(message, problem = false, action = null) {
 
 function showSettings(open) {
   settings.hidden = !open
-  if (open) window.scrollTo(0, 0)
+  if (open) {
+    window.scrollTo(0, 0)
+    void checkRum()
+  }
   settingsToggle.setAttribute('aria-expanded', String(open))
 }
 
@@ -156,15 +163,27 @@ async function message(payload) {
   return response
 }
 
-function copyButton(value, label, withSteps = false) {
+function selectForCopy(container, label, text) {
+  container.querySelector('.manual-copy')?.remove()
+  const field = element('textarea', 'manual-copy')
+  field.readOnly = true
+  field.setAttribute('aria-label', label)
+  field.value = text
+  container.append(field)
+  field.addEventListener('blur', () => field.remove(), { once: true })
+  field.focus()
+  field.select()
+}
+
+function copyButton(value, label, withSteps = false, actionLabel = '') {
   const summary = typeof value === 'function'
   const copy = element('button', withSteps ? 'copy-trail' : summary ? 'copy-incident' : 'copy square')
   copy.type = 'button'
   copy.title = pick('复制' + label, 'Copy ' + label.trim())
   copy.append(icon('copy'))
   if (summary) {
-    copy.append(withSteps ? t('连同步骤复制') : t('复制现场'))
-    copy.title = withSteps ? t('复制现场摘要及操作轨迹') : t('仅复制摘要，不含操作轨迹、响应正文和错误栈')
+    copy.append(actionLabel || (withSteps ? t('连同步骤复制') : t('复制现场')))
+    if (!actionLabel) copy.title = withSteps ? t('复制现场摘要及操作轨迹') : t('仅复制摘要，不含操作轨迹、响应正文和错误栈')
   } else copy.setAttribute('aria-label', copy.title)
   let resetTimer
   copy.addEventListener('click', async () => {
@@ -180,18 +199,8 @@ function copyButton(value, label, withSteps = false) {
       feedback(pick('已复制' + label, 'Copied ' + label.trim() + '.'))
     } catch {
       if (!copy.isConnected) return
-      if (summary) {
-        const container = copy.closest('.event-body')
-        container.querySelector('.manual-copy')?.remove()
-        const field = element('textarea', 'manual-copy')
-        field.readOnly = true
-        field.setAttribute('aria-label', t('现场摘要'))
-        field.value = text
-        container.append(field)
-        field.addEventListener('blur', () => field.remove(), { once: true })
-        field.focus()
-        field.select()
-      } else window.getSelection().selectAllChildren(value)
+      if (summary) selectForCopy(copy.closest('.event-body'), label.trim(), text)
+      else window.getSelection().selectAllChildren(value)
       feedback(pick('已选中' + label + '，请手动复制。', 'Selection ready. Copy it manually.'))
     }
   })
@@ -218,6 +227,115 @@ function disclosure(name, label) {
   details.append(summary)
   return details
 }
+
+function rumFields(ids) {
+  return [['App ID', ids.appId], ['Session ID', ids.sessionId], ['View ID', ids.viewId],
+    ...(ids.actionId ? [['Action ID', ids.actionId]] : [])]
+}
+
+function rumRows(fields) {
+  const box = element('div', 'rum-rows')
+  for (const [label, id] of fields) {
+    const value = element('code', '', id)
+    value.title = id
+    box.append(element('span', '', label), value, copyButton(value, ' ' + label))
+  }
+  return box
+}
+
+function rumDetails(ids) {
+  const details = disclosure('rum', 'Web RUM')
+  const fields = rumFields(ids)
+  const app = element('span', 'rum-app', ids.appId)
+  app.title = ids.appId
+  details.firstElementChild.append(app)
+  const copy = copyButton(() => fields.map(([key, id]) => key + ': ' + id).join('\n'),
+    ' Web RUM ID', false, pick('复制关联信息', 'Copy Web RUM IDs'))
+  copy.className = 'copy-rum'
+  details.append(rumRows(fields), copy)
+  return details
+}
+
+const diagnostics = byId('rum-diagnostics')
+let lastRum
+let rumRevision = 0
+let rumRetry
+let diagnosticText
+
+function renderRum(data) {
+  lastRum = data
+  const { status, ids, recording, http, version } = data
+  const label = {
+    linked: pick('已关联', 'Linked'),
+    detected: pick('未获取到会话', 'No session context'),
+    absent: pick('未检测到 SDK', 'SDK not detected'),
+    pending: pick('接口未就绪', 'API not ready'),
+    unavailable: pick('暂时无法检测', 'Check unavailable')
+  }[status]
+  const slot = byId(status === 'absent' || status === 'unavailable' ? 'settings-rum-slot' : 'rum-slot')
+  if (diagnostics.parentElement !== slot) slot.append(diagnostics)
+  diagnostics.hidden = false
+  diagnostics.dataset.status = status
+  byId('rum-status').textContent = label
+  const box = byId('rum-result')
+  const lines = ['Web RUM · ' + label]
+  box.replaceChildren()
+  if (ids || status === 'detected') {
+    const rows = [
+      ['SDK', version || pick('已检测到', 'Detected')],
+      [pick('会话重放', 'Replay'), recording === true ? pick('录制中', 'Recording') :
+        recording === false ? pick('未录制', 'Not recording') : pick('状态未知', 'Unknown')],
+      [pick('最近上报请求', 'Latest intake'), http ? 'HTTP ' + http :
+        http === 0 ? pick('状态码不可见', 'Status unavailable') : pick('未观察到', 'Not observed')]
+    ]
+    for (const [key, value] of rows) {
+      const row = element('div', 'rum-check')
+      row.append(element('span', '', key), element('span', '', value))
+      box.append(row)
+      lines.push(key + ': ' + value)
+    }
+    if (ids) {
+      const fields = rumFields(ids)
+      box.append(rumRows(fields))
+      for (const [key, id] of fields) lines.push(key + ': ' + id)
+    }
+  }
+  const hint = {
+    linked: pick('仅显示当前页面的检测结果。上报请求的状态码不能确认数据已入库。', 'Current page only. An HTTP response does not confirm ingestion.'),
+    detected: pick('SDK 未返回完整的会话和页面信息，可能尚未初始化或未命中采样。', 'No complete session and view context. Initialization or sampling may be pending.'),
+    absent: pick('当前页面未发现 DATAFLUX_RUM。插件仍可独立采集。', 'No DATAFLUX_RUM on this page. Local capture still works.'),
+    pending: pick('页面尚未提供可用的 SDK 接口，请稍后重新检测。', 'The SDK API is not ready. Check again shortly.'),
+    unavailable: pick('请在页面加载完成后重新检测。', 'Check again once the page has loaded.')
+  }[status]
+  box.append(element('p', 'hint', hint))
+  diagnosticText = [...lines, hint].join('\n')
+}
+
+async function checkRum(retry = false) {
+  const { enabled, paused, tabId, origin } = current
+  if (!enabled || paused || byId('live').hidden) return
+  clearTimeout(rumRetry)
+  const revision = ++rumRevision
+  const data = await diagnoseRum(tabId, origin)
+  if (revision !== rumRevision) return
+  renderRum(data)
+  if (retry && !data.ids) rumRetry = setTimeout(() => void checkRum(), 2000)
+}
+
+diagnostics.addEventListener('toggle', () => { if (diagnostics.open) void checkRum() })
+byId('check-rum').addEventListener('click', async () => {
+  await checkRum()
+  if (!diagnostics.hidden) feedback(pick('已重新检测 Web RUM。', 'Web RUM checked.'))
+})
+byId('copy-rum-diagnostics').addEventListener('click', async () => {
+  try {
+    await navigator.clipboard.writeText(diagnosticText)
+    feedback(pick('已复制 Web RUM 诊断信息。', 'Web RUM diagnostics copied.'))
+  } catch {
+    selectForCopy(byId('rum-result'), 'Web RUM', diagnosticText)
+    feedback(pick('已选中诊断信息，请手动复制。', 'Diagnostics selected. Copy them manually.'))
+  }
+})
 
 // Keep the exact response text when adding colour, including escapes and whitespace.
 function highlightJSON(code) {
@@ -268,7 +386,7 @@ function matchesQuery(event, rawQuery) {
   const query = rawQuery.trim().toLowerCase()
   if (!query) return true
   const fields = [
-    event.url, event.method, event.page, event.traceId,
+    event.url, event.method, event.page, event.traceId, ...Object.values(event.rum ?? {}),
     event.status != null ? String(event.status) : '',
     event.networkError, event.message, event.stack, event.responseBody, event.requestBody, event.query,
     ...(event.trail ?? []).map(step => step.label)
@@ -291,6 +409,7 @@ function matchFieldHint(event, rawQuery) {
     [event.query, t('URL 查询参数')],
     [event.stack, t('错误栈')],
     [event.traceId, 'Trace ID'],
+    [Object.values(event.rum ?? {}).join('\n'), 'Web RUM'],
     [(event.trail ?? []).map(s => s.label).join('\n'), t('操作轨迹')],
     [event.page, t('页面')]
   ]
@@ -335,7 +454,7 @@ function incidentText(event) {
     const url = new URL(request.url)
     lines.push(pick('请求：', 'Request: ') + request.method + ' ' + url.origin + url.pathname,
       pick('状态：', 'Status: ') + (request.networkError || request.status || t('未知')))
-    if (Number.isFinite(request.durationMs)) lines.push(pick('耗时：', 'Duration: ') + request.durationMs + ' ms')
+    if (Number.isFinite(request.durationMs)) lines.push(pick('耗时：', 'Duration: ') + formatDuration(request.durationMs))
   }
   if (error) lines.push(pick('异常：', 'Error: ') + redactText(error.message.split(/[\r\n]/, 1)[0]))
   if (event.traceId) lines.push(pick('Trace ID：', 'Trace ID: ') + event.traceId)
@@ -379,7 +498,7 @@ function codeFence(text) {
   return '`'.repeat(length)
 }
 
-function buildMarkdownReport(title, metaLines, events) {
+function buildMarkdownReport(title, metaLines, events, includeRum = false) {
   const lines = ['# ' + reportText(title), '']
   for (const line of metaLines) if (line) lines.push('- ' + reportText(line))
   lines.push('')
@@ -393,7 +512,7 @@ function buildMarkdownReport(title, metaLines, events) {
       lines.push(`- ${pick('时间', 'Time')}: ${timeStr}`)
       lines.push(`- ${pick('页面', 'Page')}: ${reportText(event.page)}`)
       lines.push(`- ${pick('请求', 'Request')}: ${reportText(event.method + ' ' + url.origin + url.pathname)}`)
-      if (Number.isFinite(event.durationMs)) lines.push(`- ${pick('耗时', 'Duration')}: ${event.durationMs} ms`)
+      if (Number.isFinite(event.durationMs)) lines.push(`- ${pick('耗时', 'Duration')}: ${formatDuration(event.durationMs)}`)
     } else {
       const kindLabel = event.errorType === 'unhandledrejection' ? 'Promise' : 'JS'
       lines.push(`## ${idx + 1}. ${kindLabel} · ${reportText(redactText(event.message.split(/[\r\n]/, 1)[0]))}`)
@@ -401,6 +520,9 @@ function buildMarkdownReport(title, metaLines, events) {
       lines.push(`- ${pick('页面', 'Page')}: ${reportText(event.page)}`)
     }
     if (event.traceId) lines.push(`- Trace ID: \`${event.traceId}\``)
+    if (includeRum && event.rum) {
+      for (const [label, id] of rumFields(event.rum)) lines.push(`- Web RUM ${label}: \`${id}\``)
+    }
     if (event.stack) {
       const stack = redactText(event.stack)
       const fence = codeFence(stack)
@@ -596,7 +718,7 @@ function eventCard(event, expanded, saved = !!snapshot) {
     setupPathScroll(meta, endpoint)
     meta.append(badge, element('span', 'method', event.method), endpoint)
     if (slowOnly) {
-      const elapsed = element('span', 'elapsed', (event.durationMs / 1000).toFixed(1) + ' s')
+      const elapsed = element('span', 'elapsed', formatDuration(event.durationMs))
       elapsed.title = event.durationMs + ' ms'
       meta.append(elapsed)
     }
@@ -609,7 +731,8 @@ function eventCard(event, expanded, saved = !!snapshot) {
         duration.classList.add('slow')
         if (!slowOnly) duration.append(t('慢请求') + ' ')
       }
-      duration.append(event.durationMs + ' ms')
+      duration.append(formatDuration(event.durationMs))
+      if (event.durationMs >= 1000) duration.title = event.durationMs + ' ms'
       sub.append(duration)
     }
     if (slowOnly) {
@@ -650,6 +773,7 @@ function eventCard(event, expanded, saved = !!snapshot) {
   }
   meta.append(icon('chevron-down'))
   if (event.traceId) body.append(traceDetails(event))
+  if (event.rum) body.append(rumDetails(event.rum))
   if (event.trail?.length) body.append(trailDetails(event))
   if (event.query) {
     const items = event.query.split('\n').filter(Boolean).length
@@ -1054,6 +1178,10 @@ function render(state) {
   const changed = state.origin !== current.origin || state.tabId !== current.tabId
   const moved = current.page !== state.page
   const reset = changed || state.enabled !== current.enabled
+  const recheck = reset || moved || state.paused !== current.paused
+  // A lazy-loaded SDK can appear long after the page finished loading.
+  const newRum = lastRum && !lastRum.ids && ['events', 'recallEvents'].some(key =>
+    state[key]?.[0]?.rum && state[key][0].id !== current[key]?.[0]?.id)
   if (state.slowThresholdMs) slowThresholdMs = state.slowThresholdMs
   if (reset) {
     showSettings(false)
@@ -1073,6 +1201,16 @@ function render(state) {
     }
   }
   current = state
+  if (recheck) {
+    rumRevision++
+    clearTimeout(rumRetry)
+    diagnostics.hidden = true
+    if (reset || state.paused) diagnostics.open = false
+    lastRum = undefined
+    byId('rum-result').replaceChildren()
+    diagnosticText = ''
+    void checkRum(true)
+  } else if (newRum) void checkRum()
   byId('mode-tabs').hidden = !state.enabled
   byId('recall-tab').classList.toggle('enabled', !!state.recallEnabled)
   byId('site').textContent = state.origin ? new URL(state.origin).host : t('当前页面不可用')
@@ -1249,6 +1387,7 @@ function showView(view) {
   timeline.replaceChildren()
   byId('history').hidden = view !== 'history'
   byId('live').hidden = view !== 'live'
+  if (view === 'live') void checkRum(true)
   byId('snapshot').hidden = view !== 'snapshot'
   byId('records').hidden = view === 'history'
   byId('note-edit-form').hidden = true
@@ -1327,6 +1466,8 @@ async function openSnapshot(id, direct = false) {
     if (!direct && byId('history').hidden) return
     if (!byId('live').hidden) activeView().scroll = window.scrollY
     snapshot = response.snapshot
+    byId('report-rum-option').hidden = !snapshot.events.some(event => event.rum)
+    byId('report-rum').checked = false
     savedView = newView(snapshot.page || '')
     renderSnapshotInfo()
     showView('snapshot')
@@ -1404,7 +1545,7 @@ function snapshotMarkdown() {
     pick('环境：', 'Environment: ') + snapshot.environment,
     pick('记录数：', 'Records: ') + recordCount(events.length)
   ]
-  return { events, md: buildMarkdownReport(title, meta, events), slug: safeFileSlug(title) }
+  return { events, md: buildMarkdownReport(title, meta, events, byId('report-rum').checked), slug: safeFileSlug(title) }
 }
 
 byId('copy-report').addEventListener('click', async () => {
@@ -1437,7 +1578,7 @@ byId('export-live').addEventListener('click', () => {
     pick('导出', 'Export'), { type: 'export-live', events, page, recall: recallActive })
 })
 
-function exportLiveReport(origin, page, events) {
+function exportLiveReport(origin, page, events, includeRum) {
   const host = new URL(origin).host
   const title = host + (page || ' · ' + t('全部页面'))
   const meta = [
@@ -1445,7 +1586,7 @@ function exportLiveReport(origin, page, events) {
     pick('导出于：', 'Exported: ') + new Date().toLocaleString(locale, { hourCycle: 'h23' }),
     pick('记录数：', 'Records: ') + recordCount(events.length)
   ]
-  downloadMarkdown(safeFileSlug(host + (page || '')) + '.md', buildMarkdownReport(title, meta, events))
+  downloadMarkdown(safeFileSlug(host + (page || '')) + '.md', buildMarkdownReport(title, meta, events, includeRum))
   feedback(pick('已导出 ' + recordCount(events.length) + ' 为 Markdown。', 'Exported ' + recordCount(events.length) + ' as Markdown.'))
 }
 
@@ -1460,6 +1601,10 @@ function confirmAction(title, detail, submit, payload) {
   byId('note-row').hidden = !saving
   const include = byId('include-responses')
   include.checked = false
+  const rumCount = payload.events?.filter(event => event.rum).length ?? 0
+  byId('include-rum').checked = false
+  byId('rum-option').hidden = !rumCount
+  byId('rum-count').textContent = pick('（' + rumCount + ' 条）', ' (' + rumCount + ')')
   const queryCount = payload.recall ? (payload.events?.filter(event => event.query).length ?? 0) : 0
   const reqBodyCount = payload.recall ? (payload.events?.filter(event => event.requestBody).length ?? 0) : 0
   byId('query-option').hidden = !queryCount
@@ -1500,7 +1645,7 @@ function confirmAction(title, detail, submit, payload) {
           if (includeTrail) record.trail = trail
           return record
         })
-        exportLiveReport(origin, payload.page, events)
+        exportLiveReport(origin, payload.page, events, byId('include-rum').checked)
         dialog.close()
         return
       }
@@ -1508,6 +1653,7 @@ function confirmAction(title, detail, submit, payload) {
         payload.note = note.value.trim()
         payload.includeResponses = include.checked
         payload.includeTrail = byId('include-trail').checked
+        payload.includeRum = byId('include-rum').checked
       }
       if (payload.type === 'delete-snapshot') {
         await message(payload)
@@ -1650,6 +1796,7 @@ function relabelCards(view, state) {
 
 function changeLanguage(preference) {
   if (!setLanguage(preference)) return
+  if (lastRum) renderRum(lastRum)
   feedback('')
   renderHistoryToggle()
   relabelCards(liveView, current)
@@ -1694,6 +1841,7 @@ try {
 chrome.tabs.onActivated.addListener(() => { void refresh() })
 chrome.tabs.onUpdated.addListener((tabId, change) => {
   if (tabId === current.tabId && (change.url || change.status)) scheduleRefresh()
+  if (tabId === current.tabId && change.status === 'complete') void checkRum(true)
 })
 chrome.runtime.onMessage.addListener(message => {
   if (message?.type === 'storage-warning') scheduleRefresh()

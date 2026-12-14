@@ -43,6 +43,20 @@
           <span>同时记录操作轨迹<small>仅记录页面路径和控件名称，不记录输入内容。保留最近 60 秒内的 20 步。</small></span>
         </label>
         <button type="button" class="primary" id="toggle-site" hidden>启用本站采集</button>
+        <div id="rum-slot">
+          <details id="rum-diagnostics" hidden>
+            <summary>
+              <svg class="icon" aria-hidden="true"><use href="icons/ui.svg#chevron-right"/></svg>
+              Web RUM
+              <span id="rum-status"></span>
+            </summary>
+            <div id="rum-result"></div>
+            <div class="rum-actions">
+              <button type="button" id="check-rum"><svg class="icon" aria-hidden="true"><use href="icons/ui.svg#refresh-cw"/></svg>重新检测</button>
+              <button type="button" id="copy-rum-diagnostics"><svg class="icon" aria-hidden="true"><use href="icons/ui.svg#copy"/></svg>复制诊断</button>
+            </div>
+          </details>
+        </div>
         <div id="site-settings" hidden>
           <div id="current-site-settings" hidden>
             <h2>本站采集</h2>
@@ -52,6 +66,7 @@
               <span>记录本站操作轨迹<small>记录请求或异常前 60 秒内的页面路径和控件名称，最多 20 步。轨迹不记录输入值。</small></span>
             </label>
             <p class="hint">失败响应仅在本次会话中预览。保存现场时可选择附带正文。</p>
+            <div id="settings-rum-slot"></div>
             <button type="button" id="disable-site" class="danger">停用本站采集</button>
           </div>
           <div id="global-settings">
@@ -118,6 +133,10 @@
         <p class="hint" id="snapshot-source"></p>
         <p class="hint" id="snapshot-time"></p>
         <p class="hint" id="snapshot-env"></p>
+        <label id="report-rum-option" hidden>
+          <input type="checkbox" id="report-rum">
+          复制或导出报告时附带 Web RUM ID
+        </label>
       </section>
       <section id="records">
         <div id="recall-intro" hidden>
@@ -207,6 +226,10 @@
           <label class="trail-option" id="save-trail-option" hidden>
             <input type="checkbox" id="include-trail">
             <span><span id="trail-choice"></span><span id="trail-count"></span><small>包含事件前的页面路径和控件名称</small></span>
+          </label>
+          <label class="trail-option" id="rum-option" hidden>
+            <input type="checkbox" id="include-rum">
+            <span>附带 Web RUM ID<span id="rum-count"></span><small>包含应用、会话、页面和可用的操作 ID，分享前请确认。</small></span>
           </label>
           <label class="trail-option" id="request-body-option" hidden>
             <input type="checkbox" id="include-request-body">

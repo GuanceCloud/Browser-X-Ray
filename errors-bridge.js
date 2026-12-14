@@ -35,6 +35,10 @@
         kind: 'error', timestamp, errorType: data.errorType,
         message: scrub(data.message, 1000), stack: scrub(data.stack, 8000)
       }
+      if (data.rum) {
+        const { appId, sessionId, viewId, actionId } = data.rum
+        captured.rum = { appId, sessionId, viewId, actionId }
+      }
       if (['异常对象 traceId', '异常对象 trace_id'].includes(data.traceSource) &&
           typeof data.traceId === 'string' && /^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,127}$/.test(data.traceId)) {
         captured.traceId = data.traceId

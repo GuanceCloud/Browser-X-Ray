@@ -1,3 +1,5 @@
+import { rumIds } from './rum.js'
+
 // Treat all MAIN-world values as untrusted. Only return plain, bounded text
 // to the event store. Never persist the URL used to disambiguate requests.
 const incidentLimit = 8192
@@ -212,7 +214,7 @@ export async function configureResponses(tabId, documentId, enabled, recallEnabl
   await callPage(tabId, documentId, { enabled, recallEnabled })
 }
 
-// Ask only after requestPage has matched exactly one invocation. The page
+// Ask only after requestPageContext has matched exactly one invocation. The page
 // supplies no headers or metadata and cannot opt itself into capture.
 export async function readPageUpload(details, startedAt, headers) {
   if (!details.documentId || !startedAt || !/^(PATCH|DELETE)$/i.test(details.method)) return
@@ -232,17 +234,33 @@ export async function readPageUpload(details, startedAt, headers) {
   }
 }
 
-export async function requestPage(details) {
+// A fetch reference cached before injection bypasses the page hook. If the
+// browser sees more identical calls than the hook, none of the outstanding
+// lookups can safely claim another call's page or RUM IDs.
+const contextLookups = new Map()
+export async function requestPageContext(details) {
   if (details.type !== 'xmlhttprequest' || details.frameId !== 0 || !details.documentId) return
+  const url = details.url.split('#')[0]
+  const key = [details.documentId, details.method.toUpperCase(), url].join(' ')
+  const group = contextLookups.get(key) ?? { pending: 0 }
+  contextLookups.set(key, group)
+  group.pending++
   try {
     const source = await callPage(details.tabId, details.documentId, {
-      contextOnly: true, requestId: details.requestId, url: details.url.split('#')[0], method: details.method, start: details.timeStamp
+      contextOnly: true, requestId: details.requestId, url, method: details.method, start: details.timeStamp
     })
+    if (!Number.isInteger(source?.candidates) || source.candidates < group.pending) group.incomplete = true
+    if (group.incomplete) return
     // Only accept a relative route from the page hook. Never trust its origin.
     if (typeof source?.page === 'string' && source.page.startsWith('/') &&
-        !/[?\x00-\x1f]/.test(source.page)) return source.page.slice(0, 2048)
+        !/[?\x00-\x1f]/.test(source.page)) {
+      const rum = rumIds(source.rum)
+      return { page: source.page.slice(0, 2048), ...(rum && { rum }) }
+    }
   } catch {
-    // The frame can disappear before the hook answers.
+    group.incomplete = true
+  } finally {
+    if (--group.pending === 0) contextLookups.delete(key)
   }
 }
 

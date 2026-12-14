@@ -57,6 +57,16 @@ If you see this message after clicking **Enable request history for this site**,
 2. Open `chrome://extensions` in Chrome or `edge://extensions` in Edge. Find **Browser X-Ray** and click **Reload** (↻). If you don't see the button, turn on **Developer mode**.
 3. Return to the site, reopen the side panel, and select **Request history** → **Enable request history for this site**. The panel should say “Request history enabled for this site.” Repeat an action that sends a request and check that the new request appears in the list.
 
+## Link records to Guance Web RUM
+
+1. Click **Enable for this site**. The panel shows **Web RUM · Linked** when the Guance SDK exposes application, session, and view IDs through `window.DATAFLUX_RUM.getInternalContext()`. If the SDK is missing, local capture still works. Open **Site settings → Capture on this site** to check again.
+2. Expand a record in **Records** or **Request history**, then open **Web RUM**. Fetch and XHR records retain the IDs from the start of the request, even if the page changes before the response arrives. JavaScript errors and unhandled Promise rejections use the context at the time of the error. An Action ID appears only when the SDK provides one and the match is unambiguous. The extension’s recent actions feature works independently.
+3. Copy one ID using its icon or click **Copy Web RUM IDs** to copy all of them. To find records from the same session in the current list, select **All pages** and paste the Session ID into search. Select **Include Web RUM IDs** when saving or exporting if needed. **Copy summary** omits these fields.
+
+**Why are some IDs missing?** The SDK may still be loading, or the page may have cached a request function before capture started. When several requests to the same endpoint overlap, the extension shows only IDs it can reliably match. If the match is ambiguous, it omits the association.
+
+Expand **Web RUM** at the top of the panel to check the current page’s SDK version (if available), replay status, and latest visible `/v1/write/rum` request. A custom intake path or cross-origin restrictions can hide the HTTP status. **Linked** means the extension obtained IDs locally. Even HTTP 200 cannot confirm ingestion. The extension leaves sampling and replay settings unchanged and does not upload these IDs.
+
 ## Read the side panel
 
 For long paths, hover over the collapsed request header or focus it with Tab to scroll the path horizontally. With reduced motion enabled, expand the card to read the full path.
@@ -74,7 +84,7 @@ Click the gear in the upper right of the panel to access **Global settings**.
 
 **Records** defaults to **Follow current page**. **Request history** defaults to **All pages**. Choose a specific path to keep it in view as you navigate, or select **All pages** to group this site's records by path in the current tab. Each request belongs to the page where it started. Page grouping ignores query strings and ordinary anchors but keeps routes such as `#/path` and `#!/path`.
 
-Search by path, HTTP method, status code, Trace ID, error message, or function name. Search also checks action names, stack traces, request and response bodies, and captured URL parameters. A badge identifies matches in collapsed details. It ignores case and works alongside the page and record type filters.
+Search by path, HTTP method, status code, Trace ID, Web RUM ID, error message, or function name. Search also checks action names, stack traces, request and response bodies, and captured URL parameters. A badge identifies matches in collapsed details. It ignores case and works alongside the page and record type filters.
 
 | Filter in Records | What it shows |
 | --- | --- |
@@ -115,11 +125,11 @@ The extension can preview text and JSON responses from Fetch or XMLHttpRequest c
 | --- | --- |
 | Copy summary | Copies a summary of the record. If exactly one other record matches, it adds the related request or the first line of the related error. It omits recent actions, request and response bodies, full stack traces, and request URL query strings. |
 | Copy with steps | Appends the record's recent actions to the summary. Expand **Response body** or **Stack trace** to copy either separately. |
-| Records → Export Markdown | Click the download icon and confirm the filtered selection. The report includes available stack traces. Choose whether to include recent actions and response bodies separately. Both options are off by default. |
-| Records → Save snapshot | Saves the records for the selected pages, page paths, browser version, and operating system. Add an optional note and choose **Include recent actions** or **Include response bodies** independently. Both are off by default. Click **View now** to open the new snapshot. |
-| Request history → Save results or export Markdown | Includes only filtered records. Request bodies, response bodies, recent actions, and URL query parameters are separately opt-in. A single saved request uses its method and path as the title when the note is blank. |
+| Records → Export Markdown | Click the download icon and confirm the filtered selection. The report includes available stack traces. Recent actions, response bodies, and Web RUM IDs are separate options, all off by default. |
+| Records → Save snapshot | Saves the records for the selected pages, page paths, browser version, and operating system. You can add a note. Recent actions, response bodies, and Web RUM IDs are separate options, all off by default. Click **View now** to open the new snapshot. |
+| Request history → Save results or export Markdown | Includes only filtered records. Request bodies, response bodies, recent actions, URL query parameters, and Web RUM IDs are separately opt-in. A single saved request uses its method and path as the title when the note is blank. |
 | Saved | Check counts by type and time until expiry, or delete individual snapshots. Open a snapshot and click the pencil to edit its note. Editing does not extend the retention period. |
-| Saved snapshot → Copy report or export Markdown | The report includes the stack traces, recent actions, and response bodies saved with the filtered records. Check for sensitive information, especially any saved request bodies and URL query parameters, before sharing. |
+| Saved snapshot → Copy report or export Markdown | The report includes the stack traces, recent actions, and response bodies saved with the filtered records. To include saved Web RUM IDs, select the option again after opening the snapshot. Check for sensitive information, especially any saved request bodies and URL query parameters, before sharing. |
 | Clear records | Clears the selected pages in the current view. Clearing request history includes requests outside the 60-second window and those hidden by filters. Saved snapshots are kept. |
 | Pause or resume | Affects this site in the current tab only. Events during a pause cannot be recovered. |
 | Site settings → Disable for this site | Removes the site's settings and clears its live records across all tabs. Saved snapshots remain available. |

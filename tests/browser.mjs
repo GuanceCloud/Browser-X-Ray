@@ -141,21 +141,33 @@ test('Browser X-Ray in an isolated browser profile', async t => {
     assert.equal(await panel.evaluate(() => window.copied), text)
   })
 
-  await t.test('concurrent cached and wrapped Fetch never swap response bodies', async () => {
-    await site.evaluate(() => Promise.all([
-      cachedFetch('/same', { headers: { 'X-Task': 'A' } }),
-      fetch('/same', { headers: { 'X-Task': 'B' } })
-    ].map(request => request.then(r => r.text()))))
+  await t.test('concurrent cached and wrapped Fetch never swap response bodies or RUM IDs', async t => {
+    t.after(() => site.evaluate(() => { delete window.DATAFLUX_RUM }))
+    await site.evaluate(async () => {
+      let action = 'cached'
+      window.DATAFLUX_RUM = { getInternalContext: () => ({
+        application: { id: 'app' }, session: { id: 'session' },
+        view: { id: 'orders' }, userAction: { id: action }
+      }) }
+      const first = cachedFetch('/same', { headers: { 'X-Task': 'A' } })
+      action = 'wrapped-only'
+      const second = fetch('/same', { headers: { 'X-Task': 'B' } })
+      await Promise.all([first, second].map(request => request.then(r => r.text())))
+    })
     for (const trace of ['A', 'B']) {
       const event = await record(trace)
+      if (trace === 'A') assert.equal(event.rum, undefined)
       if (event.responseBody) assert.equal(JSON.parse(event.responseBody).message, trace + ' [已隐藏]')
       else assert.ok(event.responseReason)
     }
     // A buffered response for B must not leak into a later unwrapped call.
     await site.evaluate(() => cachedFetch('/same', { headers: { 'X-Task': 'C' } }).then(r => r.text()))
     assert.equal((await record('C')).responseBody, undefined)
+    assert.equal((await record('C')).rum, undefined)
     await site.evaluate(() => fetch('/same', { headers: { 'X-Task': 'D' } }).then(r => r.text()))
-    assert.equal(JSON.parse((await record('D')).responseBody).message, 'D [已隐藏]')
+    const next = await record('D')
+    assert.equal(JSON.parse(next.responseBody).message, 'D [已隐藏]')
+    assert.equal(next.rum.actionId, 'wrapped-only')
   })
 
   await t.test('page-provided Fetch cancellation still works', async () => {
@@ -399,6 +411,28 @@ test('Browser X-Ray in an isolated browser profile', async t => {
     await panel.evaluate(() => window.releaseNote())
     await panel.waitForFunction(() => !document.querySelector('#save-note-edit').disabled)
     assert.equal(await panel.locator('#snapshot-title').textContent(), 'Updated Note')
+    await panel.locator('#history-toggle').click()
+  })
+
+  await t.test('request durations use seconds without losing milliseconds in cards, summaries and reports', async () => {
+    const events = [60031, 999, 1000, 7900].map(durationMs => ({
+      id: 'timed-' + durationMs, kind: 'request', origin, page: '/orders', timestamp: Date.now(),
+      url: origin + '/query', method: 'POST', durationMs,
+      ...(durationMs === 7900 ? { status: 200 } : { networkError: 'net::ERR_FAILED' })
+    }))
+    await send('save-snapshot', { page: null, note: 'Request durations', events })
+    await panel.locator('#history-toggle').click()
+    await panel.locator('.open-snapshot').filter({ hasText: 'Request durations' }).click()
+    const failed = panel.locator('[data-id="timed-60031"]')
+    assert.equal(await failed.locator('.duration.slow').textContent(), '慢请求 60.031 s')
+    assert.equal(await failed.locator('.duration').getAttribute('title'), '60031 ms')
+    assert.equal(await panel.locator('[data-id="timed-999"] .duration').textContent(), '999 ms')
+    assert.equal(await panel.locator('[data-id="timed-1000"] .duration').textContent(), '1 s')
+    assert.equal(await panel.locator('[data-id="timed-7900"] .elapsed').textContent(), '7.9 s')
+    await failed.locator('.copy-incident').click()
+    assert.match(await panel.evaluate(() => window.copied), /耗时：60\.031 s/)
+    await panel.locator('#copy-report').click()
+    assert.match(await panel.evaluate(() => window.copied), /- 耗时: 60\.031 s/)
     await panel.locator('#history-toggle').click()
   })
 

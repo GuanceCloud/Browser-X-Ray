@@ -1,5 +1,6 @@
 import { isSlowRequest } from './network.js'
 import { redactText } from './responses.js'
+import { rumIds } from './rum.js'
 
 // Keep saved incidents in extension-local IndexedDB. Live tab events stay in storage.session.
 export const SNAPSHOT_RETENTION_MS = 7 * 24 * 60 * 60 * 1000
@@ -38,7 +39,7 @@ async function transaction(mode, run) {
   })
 }
 
-export function saveSnapshot({ origin, page, note, events, includeResponses = false, includeTrail = false, includeQuery = false, includeRequestBody = false }) {
+export function saveSnapshot({ origin, page, note, events, includeResponses = false, includeTrail = false, includeQuery = false, includeRequestBody = false, includeRum = false }) {
   if (!events.length) throw new Error('所选页面暂无可保存的记录。')
   const browser = navigator.userAgent.match(/(?:Edg|Chrome)\/[\d.]+/g)?.pop() ?? 'Chromium'
   const os = navigator.userAgentData?.platform || navigator.platform
@@ -46,7 +47,8 @@ export function saveSnapshot({ origin, page, note, events, includeResponses = fa
     id: crypto.randomUUID(), createdAt: Date.now(), count: events.length,
     origin, page, note: note.trim().slice(0, 100),
     ...(events.some(event => event.recall) && { recall: true }),
-    events: events.map(({ responseBody, requestBody, trail, query, ...event }) => {
+    events: events.map(({ responseBody, requestBody, trail, query, rum, ...event }) => {
+      if (includeRum && rum) event.rum = rumIds(rum)
       if (includeRequestBody && requestBody) event.requestBody = requestBody
       else if (requestBody) event.requestBodyReason = '保存现场时未包含请求体'
       if (includeQuery && query) event.query = query

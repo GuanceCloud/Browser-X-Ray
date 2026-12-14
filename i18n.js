@@ -1,6 +1,11 @@
 // Keep the original labels as the Chinese source. Only localize extension
 // strings, never page text, stack traces, notes or an inspected response.
 const english = {
+  '重新检测': 'Check again',
+  '复制诊断': 'Copy diagnostics',
+  '附带 Web RUM ID': 'Include Web RUM IDs',
+  '包含应用、会话、页面和可用的操作 ID，分享前请确认。': 'Includes application, session, view and available action IDs. Review before sharing.',
+  '复制或导出报告时附带 Web RUM ID': 'Include Web RUM IDs when copying or exporting this report',
   '记录视图': 'Record views',
   '请求回溯': 'Request history',
   '回看最近的接口响应': 'Review recent API calls',

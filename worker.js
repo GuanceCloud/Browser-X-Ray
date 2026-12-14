@@ -1,7 +1,8 @@
 import { appendRecall, listRecall, clearRecall, expireRecall } from './recall.js'
 import { saveEvents } from './session.js'
 import { registerNetwork, isSlowRequest, SLOW_REQUEST_MS, SLOW_THRESHOLDS } from './network.js'
-import { configureResponses, readResponse, requestPage, redactText } from './responses.js'
+import { configureResponses, readResponse, requestPageContext, redactText } from './responses.js'
+import { rumIds } from './rum.js'
 import { saveSnapshot, listSnapshots, getSnapshot, deleteSnapshot, expireSnapshots, updateSnapshotNote } from './snapshots.js'
 import { restoreTrails, rememberStep, trailAt, forgetTrails, expireTrails } from './trails.js'
 
@@ -241,11 +242,11 @@ const clearPending = registerNetwork({
   },
   async getRequestContext(details, origin) {
     if (controls[details.tabId]?.[origin]?.paused) return null
-    const [{ url: address }, page] = await Promise.all([
-      details.type === 'main_frame' ? details : chrome.tabs.get(details.tabId), requestPage(details)
+    const [{ url: address }, source] = await Promise.all([
+      details.type === 'main_frame' ? details : chrome.tabs.get(details.tabId), requestPageContext(details)
     ])
     if (siteOf(address) !== origin) return null
-    const context = page ? { page } : pageContext(address)
+    const context = source ?? pageContext(address)
     if (tracing(details.tabId, origin)) {
       await lastWrite
       const steps = trailAt(details.tabId, origin, Math.floor(details.timeStamp))
@@ -452,6 +453,7 @@ async function panelMessage(message) {
       const id = await saveSnapshot({
         origin, page, note: message.note ?? '', events,
         includeResponses: message.includeResponses === true, includeTrail: message.includeTrail === true,
+        includeRum: message.includeRum === true,
         includeQuery: message.recall === true && message.includeQuery === true,
         includeRequestBody: message.recall === true && message.includeRequestBody === true
       })
@@ -510,8 +512,10 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
         typeof e.message !== 'string' || typeof e.stack !== 'string') return
     const tagged = ['异常对象 traceId', '异常对象 trace_id'].includes(e.traceSource) &&
       typeof e.traceId === 'string' && /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(e.traceId)
+    const rum = rumIds(e.rum)
     result = appendEvent(sender.tab.id, {
       ...pageContext(siteOf(message.pageUrl) === origin ? message.pageUrl : sender.url),
+      ...(rum && { rum }),
       kind: 'error', timestamp: e.timestamp, errorType: e.errorType,
       message: redactText(e.message.slice(0, 1000)), stack: redactText(e.stack.slice(0, 8000)),
       ...(tagged && { traceId: e.traceId, traceSource: e.traceSource })

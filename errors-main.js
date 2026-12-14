@@ -55,8 +55,11 @@
     } catch {
       // Keep the browser's own message/location when a thrown value is unreadable.
     }
+    let rum
+    try { rum = window[Symbol.for('browser-x-ray.responses')]?.rumContext?.() } catch {}
     const payload = JSON.stringify({
       errorType,
+      rum,
       traceId,
       traceSource,
       message: (message || (errorType === 'error' ? 'Uncaught error' : 'Unhandled promise rejection')).slice(0, 1000),

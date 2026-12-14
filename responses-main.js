@@ -2,7 +2,7 @@
 // per-document ID. Neither the response nor its URL is broadcast on the DOM.
 (() => {
   const key = Symbol.for('browser-x-ray.responses')
-  if (window !== window.top || window[key]?.capturesUploads) return
+  if (window !== window.top || window[key]?.rumContext) return
   // A previous hook can survive an extension update in an already-open document.
   // Restore the page's original methods before installing the new hook.
   if (window[key]) window.dispatchEvent(new Event('browser-x-ray:stop-capture'))
@@ -24,13 +24,34 @@
   let enabled
   let recallEnabled
 
+  // Read synchronously at the call site. A response may arrive in a
+  // different SPA view or after the SDK has ended the initiating action.
+  let readingRum = false
+  function rumContext() {
+    if (enabled === false || readingRum) return
+    readingRum = true
+    try {
+      const ctx = window.DATAFLUX_RUM?.getInternalContext?.()
+      if (!ctx) return
+      const id = value => typeof value === 'string' && value.length <= 128 ? value : undefined
+      const appId = id(ctx.application?.id)
+      const sessionId = id(ctx.session?.id)
+      const viewId = id(ctx.view?.id)
+      if (appId && sessionId && viewId) return { appId, sessionId, viewId, actionId: id(ctx.userAction?.id) }
+    } catch {
+      // An unavailable or broken SDK cannot interfere with page requests.
+    } finally {
+      readingRum = false
+    }
+  }
+
   // The worker may ask after a synchronous XHR or a fast response has already
   // completed. Store only short-lived entry metadata, never the response here.
   function rememberStart({ method, url, start }) {
     const route = /^#!?\/[^?#]*/.exec(location.hash)?.[0] ?? ''
     const page = (location.pathname + route).slice(0, 2048)
     while (starts.length && (starts.length >= 128 || start - starts[0].start >= matchWindow)) starts.shift()
-    const entry = { method, url, start, page }
+    const entry = { method, url, start, page, rum: rumContext() }
     starts.push(entry)
     clearTimeout(expiry)
     expiry = setTimeout(() => { starts.length = 0 }, matchWindow)
@@ -266,12 +287,23 @@
       // Bind a page invocation to at most one browser request. An unclaimed
       // native call must not pick up a previous response after a burst.
       const candidates = starts.filter(r => sameCall(r) && r.requestId === undefined)
-      if (candidates.length !== 1) {
-        for (const entry of candidates) entry.requestId = null
-        return
+      const first = candidates[0]
+      if (!first) return
+      if (candidates.length > 1) {
+        // Identical concurrent calls may share a view, but never guess an
+        // action or bind a body to one of the ambiguous invocations.
+        const { page, rum } = first
+        const sharedView = rum && candidates.every(r => r.page === page &&
+          r.rum?.appId === rum.appId && r.rum.sessionId === rum.sessionId && r.rum.viewId === rum.viewId)
+        const sharedAction = sharedView && candidates.every(r => r.rum.actionId === rum.actionId)
+        for (const item of candidates) {
+          item.ambiguous = true
+          item.rum = sharedView ? { ...rum, actionId: sharedAction ? rum.actionId : undefined } : undefined
+        }
       }
-      candidates[0].requestId = options.requestId
-      return { page: candidates[0].page }
+      first.requestId = first.ambiguous ? null : options.requestId
+      if (!first.ambiguous || first.rum) return { page: first.page, rum: first.rum, candidates: candidates.length }
+      return
     }
     if (!documentId || !options.requestId) return
     const matches = [...active].filter(r => r.entry.requestId === options.requestId &&
@@ -295,6 +327,7 @@
   window[key].capturesPage = true
   window[key].capturesRecall = true
   window[key].capturesUploads = true
+  window[key].rumContext = rumContext
   window.fetch = fetch
   proto.open = open
   proto.send = send
