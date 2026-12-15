@@ -3,6 +3,11 @@
 const english = {
   '重新检测': 'Check again',
   '复制诊断': 'Copy diagnostics',
+  '观测云跳转设置': 'Guance link settings',
+  '观测云控制台地址': 'Guance console URL',
+  '工作空间 ID（选填）': 'Workspace ID (optional)',
+  '留空只打开站点首页。填写后，按应用、会话和时间在观测云中查询。': 'Leave blank to open the console home page. Enter an ID to search by app, session and time in Guance.',
+  '清除设置': 'Reset',
   '附带 Web RUM ID': 'Include Web RUM IDs',
   '包含应用、会话、页面和可用的操作 ID，分享前请确认。': 'Includes application, session, view and available action IDs. Review before sharing.',
   '复制或导出报告时附带 Web RUM ID': 'Include Web RUM IDs when copying or exporting this report',

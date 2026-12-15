@@ -215,6 +215,25 @@
         <div id="events" role="tabpanel" aria-labelledby="incidents-tab"></div>
         <div id="recall-events" role="tabpanel" aria-labelledby="recall-tab" hidden><ol></ol></div>
       </section>
+      <dialog closedby="any" id="guance-dialog" aria-labelledby="guance-title" aria-describedby="guance-scope">
+        <form id="guance-form" autocomplete="off" novalidate>
+          <h2 id="guance-title">观测云跳转设置</h2>
+          <p class="hint" id="guance-scope"></p>
+          <label for="guance-site">观测云控制台地址</label>
+          <input type="url" id="guance-site" list="guance-sites" placeholder="https://console.guance.com" spellcheck="false" required aria-describedby="guance-detection">
+          <datalist id="guance-sites"></datalist>
+          <p class="hint" id="guance-detection"></p>
+          <label for="guance-workspace">工作空间 ID（选填）</label>
+          <input id="guance-workspace" placeholder="wksp_…" spellcheck="false" aria-describedby="guance-hint">
+          <p class="hint" id="guance-hint">留空只打开站点首页。填写后，按应用、会话和时间在观测云中查询。</p>
+          <p id="guance-error" role="alert"></p>
+          <div class="actions">
+            <button id="reset-guance" type="button">清除设置</button>
+            <button id="cancel-guance" type="button" class="outline">取消</button>
+            <button type="submit" class="primary">保存</button>
+          </div>
+        </form>
+      </dialog>
       <dialog closedby="any" id="action-dialog" aria-labelledby="action-heading" aria-describedby="action-scope">
         <form id="action-form" method="dialog">
           <h2 id="action-heading"></h2>

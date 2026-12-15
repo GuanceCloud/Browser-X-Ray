@@ -2,7 +2,7 @@ import { SLOW_REQUEST_MS, isSlowRequest as slow } from './network.js'
 import { redactText } from './responses.js'
 import { SNAPSHOT_RETENTION_MS } from './snapshots.js'
 import { applyLanguage, locale, pick, t } from './i18n.js'
-import { diagnoseRum } from './rum.js'
+import { consoleOrigin, diagnoseRum, guanceLink, rumConsoles, validWorkspace } from './rum.js'
 
 const byId = id => document.getElementById(id)
 const settingsToggle = byId('settings-toggle')
@@ -13,6 +13,7 @@ const types = byId('type-filter')
 const list = byId('events')
 const timeline = byId('recall-events').firstElementChild
 const dialog = byId('action-dialog')
+const guanceDialog = byId('guance-dialog')
 const languageSelect = byId('language')
 let clock
 function setLanguage(preference) {
@@ -145,13 +146,13 @@ function showSettings(open) {
 
 settingsToggle.addEventListener('click', () => showSettings(settings.hidden))
 document.addEventListener('keydown', event => {
-  if (event.key === 'Escape' && !settings.hidden && !dialog.open) {
+  if (event.key === 'Escape' && !settings.hidden && !dialog.open && !guanceDialog.open) {
     showSettings(false)
     settingsToggle.focus()
   }
 })
 document.addEventListener('click', event => {
-  if (settings.hidden || dialog.open) return
+  if (settings.hidden || dialog.open || guanceDialog.open) return
   if (!settings.contains(event.target) && !settingsToggle.contains(event.target)) {
     showSettings(false)
   }
@@ -243,7 +244,132 @@ function rumRows(fields) {
   return box
 }
 
-function rumDetails(ids) {
+// A customer's site can host multiple RUM apps. Only use the live page's
+// intake for records from that same site, app and session.
+const guanceRows = new WeakMap()
+const siteInput = byId('guance-site')
+const workspaceInput = byId('guance-workspace')
+let guanceTargets = {}
+let editingTarget
+for (const site of new Set(rumConsoles.values())) byId('guance-sites').append(new Option(site, site))
+
+function guanceRow(origin, ids, timestamp) {
+  const row = element('div', 'guance-row')
+  const link = element('a', 'guance-link')
+  link.target = '_blank'
+  link.rel = 'noopener noreferrer'
+  const edit = element('button', 'guance-edit')
+  edit.type = 'button'
+  edit.setAttribute('aria-haspopup', 'dialog')
+  const scope = { origin, ids, timestamp, key: origin + '/' + ids?.appId }
+  guanceRows.set(row, scope)
+  edit.addEventListener('click', () => editGuance(scope))
+  row.append(link, edit)
+  updateGuanceRow(row)
+  return row
+}
+
+function matchesCurrentRum(ids) {
+  return ids?.appId === lastRum?.ids?.appId && ids?.sessionId === lastRum?.ids?.sessionId
+}
+
+function guanceTarget({ origin, ids, key }) {
+  const detected = origin === current.origin && matchesCurrentRum(ids) ? lastRum?.console : undefined
+  const saved = ids && guanceTargets[key]
+  if (saved && consoleOrigin(saved.site) && !(saved.auto && detected && saved.site !== detected)) {
+    return { detected, site: saved.site, workspace: saved.workspace }
+  }
+  return { detected, site: detected }
+}
+
+function updateGuanceRow(row) {
+  const scope = guanceRows.get(row)
+  const { site, workspace } = guanceTarget(scope)
+  const [link, edit] = row.children
+  const url = guanceLink(site, workspace, scope.ids, scope.timestamp)
+  link.hidden = !url
+  if (url) {
+    link.href = url
+    const label = validWorkspace(workspace) ? pick('查看会话', 'View session') : pick('打开观测云', 'Open Guance')
+    link.replaceChildren(label, icon('external-link'))
+    link.title = pick('在新标签页打开 ', 'Open in a new tab · ') + new URL(url).host
+  } else link.removeAttribute('href')
+  edit.hidden = !scope.ids
+  edit.title = t('观测云跳转设置')
+  edit.replaceChildren(icon('settings'), !url ? pick('设置观测云站点', 'Set Guance site') :
+    workspace ? pick('跳转设置', 'Link settings') : pick('设置空间', 'Set workspace'))
+}
+
+function refreshGuanceRows() {
+  // Filters and mode switches detach cards without discarding them.
+  for (const view of [liveView, recallView, savedView]) {
+    if (!view) continue
+    for (const card of view.cards.values()) {
+      const row = card.querySelector('.guance-row')
+      if (row) updateGuanceRow(row)
+    }
+  }
+  const diagnostic = byId('rum-result').querySelector('.guance-row')
+  if (diagnostic) updateGuanceRow(diagnostic)
+}
+
+function editGuance(scope) {
+  editingTarget = scope
+  const { site, detected, workspace } = guanceTarget(scope)
+  byId('guance-scope').textContent = new URL(scope.origin).host + ' · ' + scope.ids.appId
+  byId('guance-detection').textContent = detected
+    ? pick('上报地址对应 ', 'Detected from intake · ') + new URL(detected).host
+    : pick('无法自动识别，请选择或填写可信的 HTTPS 控制台地址。', 'Site unknown. Choose or enter a trusted HTTPS console URL.')
+  siteInput.value = site || ''
+  workspaceInput.value = workspace || ''
+  byId('guance-error').textContent = ''
+  byId('reset-guance').hidden = !guanceTargets[scope.key]
+  guanceDialog.showModal()
+  const firstField = site ? workspaceInput : siteInput
+  firstField.focus()
+}
+
+async function saveGuance(reset) {
+  const { key } = editingTarget
+  const site = consoleOrigin(siteInput.value.trim())
+  const workspace = workspaceInput.value.trim()
+  const warning = byId('guance-error')
+  if (!reset && !site) {
+    warning.textContent = pick('请填写 HTTPS 控制台地址，不含路径、账号或参数。', 'Enter an HTTPS console URL without a path, credentials or parameters.')
+    siteInput.focus()
+    return
+  }
+  if (!reset && workspace && !validWorkspace(workspace)) {
+    warning.textContent = pick('工作空间 ID 应以 wksp_ 开头，后接字母或数字。', 'Use wksp_ followed by letters or numbers.')
+    workspaceInput.focus()
+    return
+  }
+  const targets = { ...guanceTargets }
+  if (reset) delete targets[key]
+  else targets[key] = { site, workspace, auto: site === guanceTarget(editingTarget).detected }
+  try {
+    await chrome.storage.local.set({ guanceTargets: targets })
+    guanceDialog.close()
+  } catch {
+    warning.textContent = pick('无法保存跳转设置，请重试。', 'Could not save link settings. Try again.')
+  }
+}
+
+byId('guance-form').addEventListener('submit', event => {
+  event.preventDefault()
+  void saveGuance(false)
+})
+byId('reset-guance').addEventListener('click', () => void saveGuance(true))
+byId('cancel-guance').addEventListener('click', () => guanceDialog.close())
+guanceDialog.addEventListener('close', () => {
+  if (guanceDialog.open) return
+  editingTarget = undefined
+  byId('guance-form').reset()
+  byId('guance-scope').textContent = byId('guance-detection').textContent = ''
+})
+
+function rumDetails(event) {
+  const ids = event.rum
   const details = disclosure('rum', 'Web RUM')
   const fields = rumFields(ids)
   const app = element('span', 'rum-app', ids.appId)
@@ -252,7 +378,10 @@ function rumDetails(ids) {
   const copy = copyButton(() => fields.map(([key, id]) => key + ': ' + id).join('\n'),
     ' Web RUM ID', false, pick('复制关联信息', 'Copy Web RUM IDs'))
   copy.className = 'copy-rum'
-  details.append(rumRows(fields), copy)
+  details.append(rumRows(fields), guanceRow(event.origin, ids, trailDeltaBase(event)), copy)
+  details.addEventListener('toggle', () => {
+    if (details.open && !snapshot && (!lastRum?.console || !matchesCurrentRum(ids))) void checkRum()
+  })
   return details
 }
 
@@ -299,7 +428,9 @@ function renderRum(data) {
       box.append(rumRows(fields))
       for (const [key, id] of fields) lines.push(key + ': ' + id)
     }
+    if (ids || data.console) box.append(guanceRow(current.origin, ids, Date.now()))
   }
+  refreshGuanceRows()
   const hint = {
     linked: pick('仅显示当前页面的检测结果。上报请求的状态码不能确认数据已入库。', 'Current page only. An HTTP response does not confirm ingestion.'),
     detected: pick('SDK 未返回完整的会话和页面信息，可能尚未初始化或未命中采样。', 'No complete session and view context. Initialization or sampling may be pending.'),
@@ -773,7 +904,7 @@ function eventCard(event, expanded, saved = !!snapshot) {
   }
   meta.append(icon('chevron-down'))
   if (event.traceId) body.append(traceDetails(event))
-  if (event.rum) body.append(rumDetails(event.rum))
+  if (event.rum) body.append(rumDetails(event))
   if (event.trail?.length) body.append(trailDetails(event))
   if (event.query) {
     const items = event.query.split('\n').filter(Boolean).length
@@ -1179,9 +1310,11 @@ function render(state) {
   const moved = current.page !== state.page
   const reset = changed || state.enabled !== current.enabled
   const recheck = reset || moved || state.paused !== current.paused
-  // A lazy-loaded SDK can appear long after the page finished loading.
-  const newRum = lastRum && !lastRum.ids && ['events', 'recallEvents'].some(key =>
-    state[key]?.[0]?.rum && state[key][0].id !== current[key]?.[0]?.id)
+  // The SDK can initialize or change apps/sessions without navigating.
+  const newRum = lastRum && ['events', 'recallEvents'].some(key => {
+    const latest = state[key]?.[0]
+    return latest?.rum && latest.id !== current[key]?.[0]?.id && !matchesCurrentRum(latest.rum)
+  })
   if (state.slowThresholdMs) slowThresholdMs = state.slowThresholdMs
   if (reset) {
     showSettings(false)
@@ -1208,6 +1341,7 @@ function render(state) {
     if (reset || state.paused) diagnostics.open = false
     lastRum = undefined
     byId('rum-result').replaceChildren()
+    refreshGuanceRows()
     diagnosticText = ''
     void checkRum(true)
   } else if (newRum) void checkRum()
@@ -1249,6 +1383,7 @@ function render(state) {
   if (moved && !dialog.open) feedback('')
   if (reset) {
     if (dialog.open) dialog.close()
+    if (guanceDialog.open) guanceDialog.close()
     feedback('')
     list.replaceChildren()
   }
@@ -1593,6 +1728,11 @@ function exportLiveReport(origin, page, events, includeRum) {
 function confirmAction(title, detail, submit, payload) {
   const saving = payload.type === 'save-snapshot'
   const exporting = payload.type === 'export-live'
+  const disabling = payload.type === 'disable-origin' ? payload.targetOrigin :
+    payload.type === 'set-site' && !payload.enabled ? current.origin : null
+  if (disabling && Object.keys(guanceTargets).some(key => key.startsWith(disabling + '/'))) {
+    detail += pick('\n同时清除该站点的观测云跳转设置。', '\nThis also clears Guance link settings for this site.')
+  }
   const note = byId('snapshot-note')
   const button = byId('confirm-action')
   byId('action-heading').textContent = title
@@ -1753,16 +1893,17 @@ dialog.addEventListener('close', () => {
   byId('snapshot-note').value = ''
 })
 // On older Chromium, a click on the dialog padding also targets the dialog.
-if (!('closedBy' in dialog)) {
+for (const modal of [dialog, guanceDialog]) {
+  if ('closedBy' in modal) continue
   const outside = event => {
-    const box = dialog.getBoundingClientRect()
+    const box = modal.getBoundingClientRect()
     return event.clientX < box.left || event.clientX > box.right ||
       event.clientY < box.top || event.clientY > box.bottom
   }
   let pressedOutside = false
-  dialog.addEventListener('pointerdown', event => { pressedOutside = outside(event) })
-  dialog.addEventListener('pointerup', event => {
-    if (pressedOutside && outside(event)) dialog.close()
+  modal.addEventListener('pointerdown', event => { pressedOutside = outside(event) })
+  modal.addEventListener('pointerup', event => {
+    if (pressedOutside && outside(event)) modal.close()
   })
 }
 byId('cancel-action').addEventListener('click', () => dialog.close())
@@ -1829,6 +1970,7 @@ window.addEventListener('languagechange', () => {
 })
 
 try {
+  guanceTargets = (await chrome.storage.local.get({ guanceTargets: {} }).catch(() => ({}))).guanceTargets ?? {}
   await loadLanguage()
 } catch (error) {
   console.error('Could not initialize the side panel', error)
@@ -1850,6 +1992,11 @@ chrome.runtime.onMessage.addListener(message => {
   }
 })
 chrome.storage.onChanged.addListener((changes, area) => {
+  if (area === 'local' && changes.guanceTargets) {
+    guanceTargets = changes.guanceTargets.newValue ?? {}
+    refreshGuanceRows()
+    if (Object.keys(changes).length === 1) return
+  }
   if (area === 'local' && changes.language) {
     if (dialog.open) dialog.addEventListener('close', loadLanguage, { once: true })
     else changeLanguage(changes.language.newValue)

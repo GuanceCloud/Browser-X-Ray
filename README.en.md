@@ -63,9 +63,21 @@ If you see this message after clicking **Enable request history for this site**,
 2. Expand a record in **Records** or **Request history**, then open **Web RUM**. Fetch and XHR records retain the IDs from the start of the request, even if the page changes before the response arrives. JavaScript errors and unhandled Promise rejections use the context at the time of the error. An Action ID appears only when the SDK provides one and the match is unambiguous. The extension’s recent actions feature works independently.
 3. Copy one ID using its icon or click **Copy Web RUM IDs** to copy all of them. To find records from the same session in the current list, select **All pages** and paste the Session ID into search. Select **Include Web RUM IDs** when saving or exporting if needed. **Copy summary** omits these fields.
 
+### Open Guance from your website
+
+On a site using the Guance Web RUM SDK, expand **Web RUM** at the top of the panel or inside a record. You don't need an open Guance tab or an API key.
+
+- **Open the site**. The extension identifies the console from a recognized public RUM intake address visible to the browser. **Open Guance** opens the console home page in a new tab without workspace, application, session or time parameters.
+- **Find this session**. Click **Set workspace**, check the console URL, enter the workspace ID (`wksp_…`) and save. **View session** filters the session explorer by application and Session ID. The top panel uses the time of the check. An individual record uses the time the request started or the error occurred. Sign in with an account that has access to the workspace.
+- **Use a proxy or private DataKit**. If the extension cannot identify a single site, click **Set Guance site**. Choose or enter a trusted HTTPS console URL such as `https://console.guance.com`. Omit intake URLs, tokens and query parameters.
+
+Settings are stored locally for each website and App ID. In **Link settings**, clear the workspace ID and save to open only the home page again. **Reset** restores automatic detection. Disabling capture for a site also clears its Guance link settings.
+
+**Why does View session show no data?** A new page view can appear before the session summary. In the Guance explorer, switch **Session** to **View** to the left of the search box. Keep the same `session_id` filter and time range. Open the matching page and compare its `view_id` with the View ID in the extension. Switch back to **Session** and refresh later. If both lists are empty, check the intake site, workspace, application and time range.
+
 **Why are some IDs missing?** The SDK may still be loading, or the page may have cached a request function before capture started. When several requests to the same endpoint overlap, the extension shows only IDs it can reliably match. If the match is ambiguous, it omits the association.
 
-Expand **Web RUM** at the top of the panel to check the current page’s SDK version (if available), replay status, and latest visible `/v1/write/rum` request. A custom intake path or cross-origin restrictions can hide the HTTP status. **Linked** means the extension obtained IDs locally. Even HTTP 200 cannot confirm ingestion. The extension leaves sampling and replay settings unchanged and does not upload these IDs.
+Expand **Web RUM** at the top of the panel to check the current page’s SDK version (if available), replay status, and latest visible `/v1/write/rum` request. A custom intake path or cross-origin restrictions can hide the HTTP status. **Linked** means the extension obtained IDs locally. Even HTTP 200 cannot confirm ingestion. The extension leaves sampling and replay settings unchanged and does not upload identifiers automatically. Only **View session** sends the search filters to the console. Links exclude intake tokens, request bodies and response bodies.
 
 ## Read the side panel
 

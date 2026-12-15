@@ -324,7 +324,11 @@ async function clearSiteEvents(origins) {
     await forgetTrails(null, origin)
     for (const settings of Object.values(controls)) delete settings[origin]
   }
-  await chrome.storage.local.set({ trailSites, recallSites })
+  const { guanceTargets } = await chrome.storage.local.get({ guanceTargets: {} })
+  for (const key of Object.keys(guanceTargets)) {
+    if (origins.some(origin => key.startsWith(origin + '/'))) delete guanceTargets[key]
+  }
+  await chrome.storage.local.set({ trailSites, recallSites, guanceTargets })
   await chrome.storage.session.set({ controls, enabledAt })
 }
 
