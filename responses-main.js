@@ -2,7 +2,7 @@
 // per-document ID. Neither the response nor its URL is broadcast on the DOM.
 (() => {
   const key = Symbol.for('browser-x-ray.responses')
-  if (window !== window.top || window[key]?.rumContext) return
+  if (window !== window.top || window[key]?.capturesRumSite) return
   // A previous hook can survive an extension update in an already-open document.
   // Restore the page's original methods before installing the new hook.
   if (window[key]) window.dispatchEvent(new Event('browser-x-ray:stop-capture'))
@@ -24,10 +24,45 @@
   let enabled
   let recallEnabled
 
+  // Freeze only a known public console at the call site. Never send an
+  // intake URL, token or a private host through the page bridge.
+  let consoles
+  let intakeObserver
+  let siteScope
+  let site
+  function invalidateSite(entries) {
+    if (entries.some(entry => entry.name.includes('/v1/write/rum'))) siteScope = undefined
+  }
+  function captureSite(appId, sessionId, viewId) {
+    if (!consoles?.size) return
+    try {
+      // Do not rescan Resource Timing on every Fetch/XHR in the same view.
+      if (!intakeObserver) {
+        intakeObserver = new PerformanceObserver(list => invalidateSite(list.getEntries()))
+        intakeObserver.observe({ type: 'resource' })
+      }
+      invalidateSite(intakeObserver.takeRecords())
+      const scope = JSON.stringify([appId, sessionId, viewId])
+      if (siteScope === scope) return site
+      siteScope = scope
+      site = undefined
+      let intake
+      for (const entry of performance.getEntriesByType('resource')) {
+        if (!entry.name.includes('/v1/write/rum')) continue
+        const url = new URL(entry.name)
+        if (!/^https?:$/.test(url.protocol) || !/\/v1\/write\/rum\/?$/.test(url.pathname)) continue
+        if (intake && intake !== url.origin) return
+        intake = url.origin
+      }
+      site = consoles.get(intake)
+      return site
+    } catch {}
+  }
+
   // Read synchronously at the call site. A response may arrive in a
   // different SPA view or after the SDK has ended the initiating action.
   let readingRum = false
-  function rumContext() {
+  function rumContext(includePartial = false) {
     if (enabled === false || readingRum) return
     readingRum = true
     try {
@@ -37,7 +72,13 @@
       const appId = id(ctx.application?.id)
       const sessionId = id(ctx.session?.id)
       const viewId = id(ctx.view?.id)
-      if (appId && sessionId && viewId) return { appId, sessionId, viewId, actionId: id(ctx.userAction?.id) }
+      if (appId && sessionId && viewId) {
+        const result = { appId, sessionId, viewId, actionId: id(ctx.userAction?.id) }
+        if (includePartial) siteScope = undefined
+        else result.site = captureSite(appId, sessionId, viewId)
+        return result
+      }
+      if (includePartial) return { appId, sessionId, viewId }
     } catch {
       // An unavailable or broken SDK cannot interfere with page requests.
     } finally {
@@ -60,6 +101,8 @@
 
   function reset() {
     clearTimeout(expiry)
+    intakeObserver?.disconnect()
+    intakeObserver = siteScope = site = undefined
     starts.length = 0
     for (const request of active) discard(request)
   }
@@ -264,6 +307,8 @@
     if (typeof options.enabled === 'boolean') {
       documentId = id
       enabled = options.enabled
+      consoles = new Map(options.consoles)
+      siteScope = undefined
       recallEnabled = enabled && options.recallEnabled === true
       if (!enabled) reset()
       else if (!recallEnabled) {
@@ -296,9 +341,12 @@
         const sharedView = rum && candidates.every(r => r.page === page &&
           r.rum?.appId === rum.appId && r.rum.sessionId === rum.sessionId && r.rum.viewId === rum.viewId)
         const sharedAction = sharedView && candidates.every(r => r.rum.actionId === rum.actionId)
+        const sharedSite = sharedView && candidates.every(r => r.rum.site === rum.site)
         for (const item of candidates) {
           item.ambiguous = true
-          item.rum = sharedView ? { ...rum, actionId: sharedAction ? rum.actionId : undefined } : undefined
+          item.rum = sharedView ? {
+            ...rum, actionId: sharedAction ? rum.actionId : undefined, site: sharedSite ? rum.site : undefined
+          } : undefined
         }
       }
       first.requestId = first.ambiguous ? null : options.requestId
@@ -327,6 +375,7 @@
   window[key].capturesPage = true
   window[key].capturesRecall = true
   window[key].capturesUploads = true
+  window[key].capturesRumSite = true
   window[key].rumContext = rumContext
   window.fetch = fetch
   proto.open = open

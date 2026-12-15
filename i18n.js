@@ -1,15 +1,16 @@
 // Keep the original labels as the Chinese source. Only localize extension
 // strings, never page text, stack traces, notes or an inspected response.
 const english = {
+  'Web RUM 接入自检': 'Web RUM check',
   '重新检测': 'Check again',
   '复制诊断': 'Copy diagnostics',
   '观测云跳转设置': 'Guance link settings',
   '观测云控制台地址': 'Guance console URL',
   '工作空间 ID（选填）': 'Workspace ID (optional)',
-  '留空只打开站点首页。填写后，按应用、会话和时间在观测云中查询。': 'Leave blank to open the console home page. Enter an ID to search by app, session and time in Guance.',
+  '留空只打开站点首页。填写后可按记录查询 Web RUM 或查看已有回放，链接会包含空间、应用、相关 ID 和时间。': 'Leave blank to open the console home page. Enter an ID to search Web RUM or view existing replays. Links include the workspace, app, related IDs and time.',
   '清除设置': 'Reset',
   '附带 Web RUM ID': 'Include Web RUM IDs',
-  '包含应用、会话、页面和可用的操作 ID，分享前请确认。': 'Includes application, session, view and available action IDs. Review before sharing.',
+  '包含应用、会话、页面和可用的操作 ID。保存现场时会保留识别到的公网控制台地址。分享前请确认。': 'Includes application, session, view and available action IDs. Snapshots also keep the detected public console URL. Review before sharing.',
   '复制或导出报告时附带 Web RUM ID': 'Include Web RUM IDs when copying or exporting this report',
   '记录视图': 'Record views',
   '请求回溯': 'Request history',

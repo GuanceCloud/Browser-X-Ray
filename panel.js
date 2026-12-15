@@ -1,8 +1,9 @@
 import { SLOW_REQUEST_MS, isSlowRequest as slow } from './network.js'
+import { alternateTrace } from './trace.js'
 import { redactText } from './responses.js'
 import { SNAPSHOT_RETENTION_MS } from './snapshots.js'
 import { applyLanguage, locale, pick, t } from './i18n.js'
-import { consoleOrigin, diagnoseRum, guanceLink, rumConsoles, validWorkspace } from './rum.js'
+import { consoleOrigin, diagnoseRum, guanceLink, rumConsoles, rumViewKey, validWorkspace } from './rum.js'
 
 const byId = id => document.getElementById(id)
 const settingsToggle = byId('settings-toggle')
@@ -208,16 +209,34 @@ function copyButton(value, label, withSteps = false, actionLabel = '') {
   return copy
 }
 
+function samplingLabel(flag) {
+  return flag === true ? pick('已采样', 'Sampled') :
+    flag === false ? pick('未采样', 'Not sampled') : pick('采样未知', 'Sampling unknown')
+}
+
 function traceDetails(event) {
   const box = element('div', 'trace')
-  const label = element('strong', 'trace-line', 'Trace ID')
-  const value = element('code', '', event.traceId)
-  if (event.traceSource) {
-    const source = event.traceSource.replace(/^(请求头|响应头|异常对象)/, t)
-    label.title = value.title = pick('来源：', 'Source: ') + source
-    label.append(element('span', 'trace-source', source))
+  const label = element('div', 'trace-line')
+  label.append(element('strong', '', 'Trace ID'))
+  if (event.traceProtocol && event.traceProtocol !== 'X-Trace-ID') {
+    label.append(element('span', '', event.traceProtocol))
+    label.append(element('span', 'trace-sample', samplingLabel(event.traceSampled)))
   }
+  const value = element('code', '', event.traceId)
   box.append(label, value, copyButton(value, ' Trace ID'))
+  if (event.traceSource) {
+    const source = [event.traceRequestSource, event.traceSource].filter(Boolean)
+      .map(value => value.replace(/^(请求头|响应头|异常对象)/, t)).join(' · ')
+    box.append(element('span', 'trace-source', source))
+  }
+  const alternative = alternateTrace(event)
+  if (alternative) {
+    const format = alternative.base === 16 ? pick('十六进制', 'Hexadecimal') : pick('十进制', 'Decimal')
+    const details = disclosure('trace-alt', format + (event.traceProtocol === 'W3C 64-bit' ? ' · traceparent' : ''))
+    const code = element('code', '', alternative.value)
+    details.append(code, copyButton(code, ' ' + format + ' Trace ID'))
+    box.append(details)
+  }
   return box
 }
 
@@ -244,8 +263,7 @@ function rumRows(fields) {
   return box
 }
 
-// A customer's site can host multiple RUM apps. Only use the live page's
-// intake for records from that same site, app and session.
+// A customer origin and App ID can occur in more than one Guance region.
 const guanceRows = new WeakMap()
 const siteInput = byId('guance-site')
 const workspaceInput = byId('guance-workspace')
@@ -253,51 +271,102 @@ let guanceTargets = {}
 let editingTarget
 for (const site of new Set(rumConsoles.values())) byId('guance-sites').append(new Option(site, site))
 
-function guanceRow(origin, ids, timestamp) {
-  const row = element('div', 'guance-row')
-  const link = element('a', 'guance-link')
+function guanceAnchor(className) {
+  const link = element('a', className)
   link.target = '_blank'
   link.rel = 'noopener noreferrer'
+  return link
+}
+
+function guanceRow(origin, ids, timestamp, kind, occurredAt = timestamp) {
+  const row = element('div', 'guance-row')
   const edit = element('button', 'guance-edit')
   edit.type = 'button'
   edit.setAttribute('aria-haspopup', 'dialog')
-  const scope = { origin, ids, timestamp, key: origin + '/' + ids?.appId }
+  const scope = { origin, ids, timestamp, kind, occurredAt, key: origin + '/' + ids?.appId }
   guanceRows.set(row, scope)
   edit.addEventListener('click', () => editGuance(scope))
-  row.append(link, edit)
+  const replay = guanceAnchor('guance-target')
+  replay.dataset.target = 'replay'
+  row.append(guanceAnchor('guance-link'), replay, edit, element('div', 'guance-shortcuts'))
   updateGuanceRow(row)
   return row
 }
 
 function matchesCurrentRum(ids) {
-  return ids?.appId === lastRum?.ids?.appId && ids?.sessionId === lastRum?.ids?.sessionId
+  return rumViewKey(ids) === rumViewKey(lastRum?.ids)
+}
+
+function targetsBySite(key) {
+  const targets = guanceTargets[key]
+  // A v0.8 entry is only valid in its original region. An explicit manual
+  // console remains available for proxies with no detectable public intake.
+  if (consoleOrigin(targets?.site)) {
+    return { [targets.auto ? targets.site : 'manual']: { site: targets.site, workspace: targets.workspace } }
+  }
+  return targets ?? {}
 }
 
 function guanceTarget({ origin, ids, key }) {
-  const detected = origin === current.origin && matchesCurrentRum(ids) ? lastRum?.console : undefined
-  const saved = ids && guanceTargets[key]
-  if (saved && consoleOrigin(saved.site) && !(saved.auto && detected && saved.site !== detected)) {
-    return { detected, site: saved.site, workspace: saved.workspace }
-  }
-  return { detected, site: detected }
+  const detected = ids?.site ?? (origin === current.origin && matchesCurrentRum(ids) ? lastRum?.console : undefined)
+  const slot = detected || 'manual'
+  const saved = ids && targetsBySite(key)[slot]
+  return consoleOrigin(saved?.site) ? { detected, slot, site: saved.site, workspace: saved.workspace, saved: true } :
+    { detected, slot, site: detected }
 }
 
 function updateGuanceRow(row) {
   const scope = guanceRows.get(row)
   const { site, workspace } = guanceTarget(scope)
-  const [link, edit] = row.children
+  // Re-checking the SDK must not remove a focused link in an unchanged card.
+  const destination = JSON.stringify([site, workspace, locale])
+  if (scope.destination === destination) return
+  scope.destination = destination
+  const [link, replay, edit, shortcuts] = row.children
   const url = guanceLink(site, workspace, scope.ids, scope.timestamp)
+  const linked = !!url && validWorkspace(workspace) && !!scope.ids
   link.hidden = !url
   if (url) {
     link.href = url
-    const label = validWorkspace(workspace) ? pick('查看会话', 'View session') : pick('打开观测云', 'Open Guance')
+    const label = linked ? pick('查看会话', 'View session') : pick('打开观测云', 'Open Guance')
     link.replaceChildren(label, icon('external-link'))
     link.title = pick('在新标签页打开 ', 'Open in a new tab · ') + new URL(url).host
   } else link.removeAttribute('href')
   edit.hidden = !scope.ids
   edit.title = t('观测云跳转设置')
-  edit.replaceChildren(icon('settings'), !url ? pick('设置观测云站点', 'Set Guance site') :
-    workspace ? pick('跳转设置', 'Link settings') : pick('设置空间', 'Set workspace'))
+  const editLabel = !url ? pick('设置观测云站点', 'Set Guance site') :
+    linked ? pick('跳转设置', 'Link settings') : pick('设置空间', 'Set workspace')
+  edit.setAttribute('aria-label', editLabel)
+  edit.replaceChildren(icon('settings'), element('span', '', editLabel))
+  shortcuts.replaceChildren()
+  replay.hidden = shortcuts.hidden = !linked
+  if (!linked) {
+    replay.removeAttribute('href')
+    return
+  }
+  replay.href = guanceLink(site, workspace, scope.ids, scope.occurredAt, 'replay')
+  replay.replaceChildren(pick('回放现场', 'Replay'), icon('external-link'))
+  replay.title = replay.textContent + ' · ' + link.title
+
+  const add = (target, label) => {
+    const href = guanceLink(site, workspace, scope.ids, scope.timestamp, target)
+    if (!href) return
+    const anchor = guanceAnchor('guance-target')
+    anchor.dataset.target = target
+    anchor.href = href
+    anchor.title = label + ' · ' + link.title
+    anchor.append(label, icon('external-link'))
+    shortcuts.append(anchor)
+  }
+  if (scope.kind === 'request') add('resource', pick('资源', 'Resources'))
+  if (scope.kind === 'error') add('error', pick('错误', 'Errors'))
+  add('view', pick('页面', 'View'))
+  if (scope.ids.actionId) add('action', pick('操作', 'Action'))
+  add('long_task', pick('长任务', 'Long tasks'))
+  const replayTime = scope.kind ? pick('事发前', 'before the event') : pick('检测前', 'before this check')
+  shortcuts.append(element('p', 'hint', pick(
+    '回放定位到' + replayTime + ' 10 秒，需有录制数据和查看权限。',
+    'Replay seeks to 10 s ' + replayTime + '. A recording and access are required.')))
 }
 
 function refreshGuanceRows() {
@@ -314,8 +383,8 @@ function refreshGuanceRows() {
 }
 
 function editGuance(scope) {
-  editingTarget = scope
-  const { site, detected, workspace } = guanceTarget(scope)
+  const { site, detected, workspace, slot, saved } = guanceTarget(scope)
+  editingTarget = { key: scope.key, slot }
   byId('guance-scope').textContent = new URL(scope.origin).host + ' · ' + scope.ids.appId
   byId('guance-detection').textContent = detected
     ? pick('上报地址对应 ', 'Detected from intake · ') + new URL(detected).host
@@ -323,14 +392,14 @@ function editGuance(scope) {
   siteInput.value = site || ''
   workspaceInput.value = workspace || ''
   byId('guance-error').textContent = ''
-  byId('reset-guance').hidden = !guanceTargets[scope.key]
+  byId('reset-guance').hidden = !saved
   guanceDialog.showModal()
   const firstField = site ? workspaceInput : siteInput
   firstField.focus()
 }
 
 async function saveGuance(reset) {
-  const { key } = editingTarget
+  const { key, slot } = editingTarget
   const site = consoleOrigin(siteInput.value.trim())
   const workspace = workspaceInput.value.trim()
   const warning = byId('guance-error')
@@ -345,8 +414,11 @@ async function saveGuance(reset) {
     return
   }
   const targets = { ...guanceTargets }
-  if (reset) delete targets[key]
-  else targets[key] = { site, workspace, auto: site === guanceTarget(editingTarget).detected }
+  const scoped = { ...targetsBySite(key) }
+  if (reset) delete scoped[slot]
+  else scoped[slot] = { site, workspace }
+  if (Object.keys(scoped).length) targets[key] = scoped
+  else delete targets[key]
   try {
     await chrome.storage.local.set({ guanceTargets: targets })
     guanceDialog.close()
@@ -378,7 +450,7 @@ function rumDetails(event) {
   const copy = copyButton(() => fields.map(([key, id]) => key + ': ' + id).join('\n'),
     ' Web RUM ID', false, pick('复制关联信息', 'Copy Web RUM IDs'))
   copy.className = 'copy-rum'
-  details.append(rumRows(fields), guanceRow(event.origin, ids, trailDeltaBase(event)), copy)
+  details.append(rumRows(fields), guanceRow(event.origin, ids, trailDeltaBase(event), event.kind, event.timestamp), copy)
   details.addEventListener('toggle', () => {
     if (details.open && !snapshot && (!lastRum?.console || !matchesCurrentRum(ids))) void checkRum()
   })
@@ -391,12 +463,50 @@ let rumRevision = 0
 let rumRetry
 let diagnosticText
 
+function rumChecks({ version, ids, missing, recording, http, multipleIntakes, console: site, traffic }) {
+  const names = { appId: 'App ID', sessionId: 'Session ID', viewId: 'View ID' }
+  const trace = !traffic ? pick('暂时无法检测', 'Check unavailable') :
+    traffic.protocol ? traffic.protocol + ' · ' + samplingLabel(traffic.sampled) :
+    traffic.observed ? pick('未见追踪头', 'None observed') : pick('未观察到接口请求', 'No API calls observed')
+  const rows = [
+    ['SDK', version || pick('接口已就绪', 'API ready')],
+    [pick('关联信息', 'Context'), ids ? pick('完整', 'Complete') :
+      pick('缺少 ', 'Missing ') + missing.map(key => names[key]).join(', ')],
+    [pick('最近上报请求', 'Latest intake'), http ? 'HTTP ' + http :
+      http === 0 ? pick('状态码不可见', 'Status unavailable') : pick('未观察到', 'Not observed')],
+    [pick('自动识别站点', 'Detected site'), site ? new URL(site).host :
+      multipleIntakes ? pick('多个上报地址', 'Multiple intakes') : pick('未识别', 'Unknown')],
+    [pick('最近的追踪头', 'Last trace header'), trace],
+    [pick('会话重放', 'Replay'), recording === true ? pick('录制中', 'Recording') :
+      recording === false ? pick('未录制', 'Not recording') : pick('状态未知', 'Unknown')]
+  ]
+  const tips = []
+  if (http >= 400) tips.push(pick('上报返回 HTTP ' + http + '，请检查上报地址、授权和代理响应。',
+    'Intake returned HTTP ' + http + '. Check the endpoint, authorization and proxy response.'))
+  if (http === 0) tips.push(pick('浏览器可能隐藏了跨域状态码，请在 Network 中核对上报结果。',
+    'The browser may hide cross-origin status codes. Check the intake in Network.'))
+  if (http == null) tips.push(pick('尚未看到上报。操作页面并稍后重查，代理改写路径也可能影响识别。',
+    'Use the page and check again after the next upload. A proxy may rewrite the intake path.'))
+  if (!site && http != null) tips.push(pick('无法确定唯一的观测云站点，可按应用手动设置控制台地址。',
+    'The site is ambiguous or private. Set the console URL for this app manually.'))
+  if (traffic?.sampled === false) tips.push(pick('请求头标记为未采样，RUM 资源记录可能没有 Trace ID。请按 View ID 和请求时间查找。',
+    'The header indicates no sampling. The RUM resource may lack a Trace ID. Search by View ID and request time.'))
+  if (traffic && !traffic.protocol) tips.push(traffic.observed ?
+    pick('已看到 Fetch/XHR，请检查 allowedTracingUrls 是否匹配该接口，以及追踪采样配置。',
+      'Fetch/XHR observed. Check allowedTracingUrls and tracing sampling for the API.') :
+    pick('触发一次业务 Fetch 或 XHR 后重新检测，成功请求也可以。',
+      'Trigger a Fetch or XHR API call and check again. Successful calls count too.'))
+  if (recording === false) tips.push(pick('当前未录制，请核对回放采样率和启动条件。插件不会启动录制。',
+    'Check replay sampling and start conditions. The extension never starts recording.'))
+  return { rows, tips }
+}
+
 function renderRum(data) {
   lastRum = data
-  const { status, ids, recording, http, version } = data
+  const { status, ids } = data
   const label = {
     linked: pick('已关联', 'Linked'),
-    detected: pick('未获取到会话', 'No session context'),
+    detected: pick('关联信息不完整', 'Incomplete context'),
     absent: pick('未检测到 SDK', 'SDK not detected'),
     pending: pick('接口未就绪', 'API not ready'),
     unavailable: pick('暂时无法检测', 'Check unavailable')
@@ -408,32 +518,36 @@ function renderRum(data) {
   byId('rum-status').textContent = label
   const box = byId('rum-result')
   const lines = ['Web RUM · ' + label]
+  const tipsOpen = box.querySelector('.rum-tips')?.open
   box.replaceChildren()
   if (ids || status === 'detected') {
-    const rows = [
-      ['SDK', version || pick('已检测到', 'Detected')],
-      [pick('会话重放', 'Replay'), recording === true ? pick('录制中', 'Recording') :
-        recording === false ? pick('未录制', 'Not recording') : pick('状态未知', 'Unknown')],
-      [pick('最近上报请求', 'Latest intake'), http ? 'HTTP ' + http :
-        http === 0 ? pick('状态码不可见', 'Status unavailable') : pick('未观察到', 'Not observed')]
-    ]
+    const { rows, tips } = rumChecks(data)
     for (const [key, value] of rows) {
       const row = element('div', 'rum-check')
       row.append(element('span', '', key), element('span', '', value))
       box.append(row)
       lines.push(key + ': ' + value)
     }
+    if (tips.length) {
+      const details = disclosure('rum-tips', pick('排查建议', 'Troubleshooting') + ' · ' + tips.length)
+      details.open = !!tipsOpen
+      const list = element('ul', 'hint')
+      for (const tip of tips) list.append(element('li', '', tip))
+      details.append(list)
+      box.append(details)
+      lines.push(...tips.map(tip => '- ' + tip))
+    }
     if (ids) {
       const fields = rumFields(ids)
       box.append(rumRows(fields))
       for (const [key, id] of fields) lines.push(key + ': ' + id)
     }
-    if (ids || data.console) box.append(guanceRow(current.origin, ids, Date.now()))
+    if (ids || data.console) box.append(guanceRow(current.origin, ids, data.checkedAt))
   }
   refreshGuanceRows()
   const hint = {
-    linked: pick('仅显示当前页面的检测结果。上报请求的状态码不能确认数据已入库。', 'Current page only. An HTTP response does not confirm ingestion.'),
-    detected: pick('SDK 未返回完整的会话和页面信息，可能尚未初始化或未命中采样。', 'No complete session and view context. Initialization or sampling may be pending.'),
+    linked: pick('仅检查当前页面。请求头和上报状态码不能确认数据已入库。', 'Current document only. Trace headers and HTTP status do not confirm ingestion.'),
+    detected: pick('SDK 未返回完整的关联信息，请检查初始化和会话采样设置。', 'The SDK returned incomplete context. Check initialization and session sampling.'),
     absent: pick('当前页面未发现 DATAFLUX_RUM。插件仍可独立采集。', 'No DATAFLUX_RUM on this page. Local capture still works.'),
     pending: pick('页面尚未提供可用的 SDK 接口，请稍后重新检测。', 'The SDK API is not ready. Check again shortly.'),
     unavailable: pick('请在页面加载完成后重新检测。', 'Check again once the page has loaded.')
@@ -448,6 +562,13 @@ async function checkRum(retry = false) {
   clearTimeout(rumRetry)
   const revision = ++rumRevision
   const data = await diagnoseRum(tabId, origin)
+  if (revision !== rumRevision) return
+  data.checkedAt = Date.now()
+  if (data.documentId && data.ids) {
+    data.traffic = await message({
+      type: 'rum-traffic', tabId, origin, documentId: data.documentId, view: rumViewKey(data.ids)
+    }).catch(() => undefined)
+  }
   if (revision !== rumRevision) return
   renderRum(data)
   if (retry && !data.ids) rumRetry = setTimeout(() => void checkRum(), 2000)
@@ -513,11 +634,15 @@ function failed(event) {
   return event.kind === 'request' && !cancelled(event) && (event.status >= 400 || !!event.networkError)
 }
 
+function traceFields(event) {
+  return [event.traceId, alternateTrace(event)?.value, event.traceProtocol, event.traceSource, event.traceRequestSource]
+}
+
 function matchesQuery(event, rawQuery) {
   const query = rawQuery.trim().toLowerCase()
   if (!query) return true
   const fields = [
-    event.url, event.method, event.page, event.traceId, ...Object.values(event.rum ?? {}),
+    event.url, event.method, event.page, ...traceFields(event), ...Object.values(event.rum ?? {}),
     event.status != null ? String(event.status) : '',
     event.networkError, event.message, event.stack, event.responseBody, event.requestBody, event.query,
     ...(event.trail ?? []).map(step => step.label)
@@ -539,7 +664,7 @@ function matchFieldHint(event, rawQuery) {
     [event.responseBody, t('响应正文')],
     [event.query, t('URL 查询参数')],
     [event.stack, t('错误栈')],
-    [event.traceId, 'Trace ID'],
+    [traceFields(event).join('\n'), 'Trace ID'],
     [Object.values(event.rum ?? {}).join('\n'), 'Web RUM'],
     [(event.trail ?? []).map(s => s.label).join('\n'), t('操作轨迹')],
     [event.page, t('页面')]
@@ -567,8 +692,14 @@ function updateMatchHint(card, event, query) {
 function relatedEvents(event) {
   if (event.recall || !event.traceId) return []
   const page = pageScope()
-  return (snapshot || current).events.filter(other =>
-    (!page || other.page === page) && other.kind !== event.kind && other.traceId === event.traceId)
+  return (snapshot || current).events.filter(other => {
+    if ((page && other.page !== page) || other.kind === event.kind || !other.traceId) return false
+    if (other.traceId === event.traceId) return true
+    // Only relate to the alternate form when both IDs were present on the wire.
+    const request = event.kind === 'request' ? event : other
+    return request.traceProtocol === 'W3C 64-bit' &&
+      alternateTrace(request)?.value === (request === event ? other : event).traceId
+  })
 }
 
 function incidentText(event) {

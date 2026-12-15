@@ -1,4 +1,4 @@
-import { rumIds } from './rum.js'
+import { rumConsoles, rumIds } from './rum.js'
 
 // Treat all MAIN-world values as untrusted. Only return plain, bounded text
 // to the event store. Never persist the URL used to disambiguate requests.
@@ -211,7 +211,7 @@ async function callPage(tabId, documentId, options) {
 }
 
 export async function configureResponses(tabId, documentId, enabled, recallEnabled = false) {
-  await callPage(tabId, documentId, { enabled, recallEnabled })
+  await callPage(tabId, documentId, { enabled, recallEnabled, consoles: enabled ? [...rumConsoles] : [] })
 }
 
 // Ask only after requestPageContext has matched exactly one invocation. The page

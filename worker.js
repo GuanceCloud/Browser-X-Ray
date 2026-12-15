@@ -2,7 +2,7 @@ import { appendRecall, listRecall, clearRecall, expireRecall } from './recall.js
 import { saveEvents } from './session.js'
 import { registerNetwork, isSlowRequest, SLOW_REQUEST_MS, SLOW_THRESHOLDS } from './network.js'
 import { configureResponses, readResponse, requestPageContext, redactText } from './responses.js'
-import { rumIds } from './rum.js'
+import { rumIds, rumViewKey } from './rum.js'
 import { saveSnapshot, listSnapshots, getSnapshot, deleteSnapshot, expireSnapshots, updateSnapshotNote } from './snapshots.js'
 import { restoreTrails, rememberStep, trailAt, forgetTrails, expireTrails } from './trails.js'
 
@@ -233,8 +233,20 @@ async function appendEvent(tabId, event, origin, { recall = false, incident = tr
   })
 }
 
+// One observation per tab, in worker memory only. Even a successful request
+// with recall off can confirm propagation. Never retain its URL or trace ID.
+const traceChecks = new Map()
 const clearPending = registerNetwork({
   appendEvent, isRecallEnabled, isQueryEnabled,
+  observeTrace({ tabId, origin, context }, documentId, at, protocol, sampled) {
+    if (controls[tabId]?.[origin]?.paused) return
+    const previous = traceChecks.get(tabId)
+    if (previous?.at > at) return
+    const page = context.page
+    const view = rumViewKey(context.rum)
+    if (!protocol && previous?.documentId === documentId && previous.page === page && previous.view === view) return
+    traceChecks.set(tabId, { origin, documentId, page, view, at, protocol, sampled })
+  },
   getSlowThreshold: () => slowThresholdMs,
   async isEnabled(origin) {
     await ready
@@ -307,6 +319,9 @@ async function activateOpenPages(origin, enabled) {
 }
 
 async function clearSiteEvents(origins) {
+  for (const [tabId, check] of traceChecks) {
+    if (origins.includes(check.origin)) traceChecks.delete(tabId)
+  }
   const entries = Object.entries(await chrome.storage.session.get(null))
   for (const [key, events] of entries) {
     if (!key.startsWith(tabPrefix)) continue
@@ -414,6 +429,11 @@ async function panelMessage(message) {
     if (message.enabled && message.trailEnabled === true) await setTrail(origin, true)
   } else if (!enabled) {
     throw new Error('请先启用当前站点的采集。')
+  } else if (message.type === 'rum-traffic') {
+    const check = traceChecks.get(tab.id)
+    const observed = !control.paused && check?.origin === origin && check.documentId === message.documentId &&
+      check.view === message.view && check.page === pageContext(tab.url).page
+    return { ok: true, observed, ...(observed && { protocol: check.protocol, sampled: check.sampled }) }
   } else if (message.type === 'set-trail' && typeof message.enabled === 'boolean') {
     await setTrail(origin, message.enabled)
   } else if (message.type === 'set-recall' && typeof message.enabled === 'boolean') {
@@ -437,7 +457,10 @@ async function panelMessage(message) {
   } else if (message.type === 'set-paused' && typeof message.paused === 'boolean') {
     if (Boolean(control.paused) !== message.paused) {
       await updateControls(tab.id, origin, { paused: message.paused, since: Date.now(), recallSince: Date.now() })
-      if (message.paused) await clearPending({ tabId: tab.id, origin })
+      if (message.paused) {
+        traceChecks.delete(tab.id)
+        await clearPending({ tabId: tab.id, origin })
+      }
       await visit(tab.id, tab.url)
       await refreshResponses(tab.id)
       await updateTabBadge(tab.id, tab.url)
@@ -549,6 +572,7 @@ chrome.tabs.onActivated.addListener(({ tabId }) => {
 })
 
 chrome.tabs.onRemoved.addListener(tabId => {
+  traceChecks.delete(tabId)
   void serialize(async () => {
     await clearPending({ tabId })
     await clearRecall({ tabId })

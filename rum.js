@@ -1,10 +1,16 @@
 // Page code and bridge messages are untrusted. Never spread an SDK context
 // into an event: it can also contain URLs, query parameters and referrers.
+const valid = id => typeof id === 'string' && /^[a-zA-Z0-9_][a-zA-Z0-9._:-]{0,127}$/.test(id)
 export function rumIds(value) {
-  const valid = id => typeof id === 'string' && /^[a-zA-Z0-9_][a-zA-Z0-9._:-]{0,127}$/.test(id)
   if (!valid(value?.appId) || !valid(value.sessionId) || !valid(value.viewId)) return
-  const { appId, sessionId, viewId, actionId } = value
-  return { appId, sessionId, viewId, ...(valid(actionId) && { actionId }) }
+  const { appId, sessionId, viewId, actionId, site } = value
+  return { appId, sessionId, viewId, ...(valid(actionId) && { actionId }), ...(publicConsoles.has(site) && { site }) }
+}
+
+// A SPA can change views, sessions or apps without replacing the document.
+// Valid RUM IDs cannot contain a slash. An action change is still the same view.
+export function rumViewKey(ids) {
+  return ids && [ids.appId, ids.sessionId, ids.viewId].join('/')
 }
 
 // Only these public intake origins can suggest a destination. A proxy or
@@ -26,6 +32,7 @@ export const rumConsoles = new Map([
   ['https://za1-openway.guance.com', 'https://za1-console.guance.com'],
   ['https://id1-openway.guance.com', 'https://id1-console.guance.com']
 ])
+const publicConsoles = new Set(rumConsoles.values())
 
 export function consoleOrigin(value) {
   // Reject missing slashes, backslashes and paths before URL repairs them.
@@ -40,7 +47,7 @@ export function validWorkspace(value) {
   return typeof value === 'string' && /^wksp_[a-zA-Z0-9]{1,123}$/.test(value)
 }
 
-export function guanceLink(site, workspace, context, timestamp) {
+export function guanceLink(site, workspace, context, timestamp, target = 'session') {
   const origin = consoleOrigin(site)
   if (!origin) return
   const url = new URL(origin)
@@ -50,15 +57,29 @@ export function guanceLink(site, workspace, context, timestamp) {
   const ids = rumIds(context)
   if (!ids || !Number.isFinite(timestamp)) return url.href
   const at = Math.floor(timestamp)
-  // Guance's Web session lookup covers the four hours before the event.
-  // A session ID is a search filter, not a document ID.
-  const filter = 'session_id:' + ids.sessionId.replaceAll(':', '\\:')
+  const scope = { w: workspace, workspaceUUID: workspace }
+  if (target === 'replay') {
+    url.pathname = '/rum/sessionReplay'
+    url.search = new URLSearchParams({
+      ...scope, app_id: ids.appId, session_id: ids.sessionId, view_id: ids.viewId,
+      ts: String(Math.max(0, at - 10_000))
+    })
+    return url.href
+  }
+  if (!['session', 'view', 'action', 'resource', 'error', 'long_task'].includes(target)) return
+  if (target === 'action' && !ids.actionId) return
+  // The SDK exposes no Guance document ID. Search near the event, scoped to
+  // its View. The View and Session may themselves have started hours earlier.
+  const [field, id] = target === 'session' ? ['session_id', ids.sessionId] :
+    target === 'action' ? ['action_id', ids.actionId] : ['view_id', ids.viewId]
+  const filter = field + ':' + id.replaceAll(':', '\\:')
+  const before = target === 'session' || target === 'view' ? 4 * 3600_000 : 60_000
   const query = 'b64-' + btoa(filter).replaceAll('+', '-').replaceAll('/', '_').replace(/=+$/, '')
   url.pathname = '/rum/viewer'
   url.search = new URLSearchParams({
-    w: workspace, workspaceUUID: workspace, appIds: ids.appId,
-    rumType: 'web', viewer_source: 'session', source: 'session', lak: 'Rum',
-    time: [at - 4 * 3600_000, at + 60_000].join(','), query
+    ...scope, appIds: ids.appId,
+    rumType: 'web', viewer_source: target, source: target, lak: 'Rum',
+    time: [Math.max(0, at - before), at + 60_000].join(','), query
   })
   return url.href
 }
@@ -73,7 +94,7 @@ function inspectPage(origin, knownIntakes) {
     if (typeof sdk.getInternalContext !== 'function') return { status: 'pending' }
     const hook = window[Symbol.for('browser-x-ray.responses')]
     if (!hook?.rumContext) return
-    const result = { status: 'detected', ids: hook.rumContext() }
+    const result = { status: 'detected', ids: hook.rumContext(true) }
     try {
       const version = sdk.sdkVersion ?? sdk.version ?? sdk.VERSION
       if (typeof version === 'string') result.version = version.slice(0, 40)
@@ -96,6 +117,7 @@ function inspectPage(origin, knownIntakes) {
       }
       // Do not return private hosts, paths or URL parameters from MAIN.
       if (intakes.size === 1) result.intake = knownIntakes.find(site => intakes.has(site))
+      if (intakes.size > 1) result.multipleIntakes = true
     } catch {}
     return result
   } catch {
@@ -112,8 +134,14 @@ export async function diagnoseRum(tabId, origin) {
     if (data?.status === 'absent' || data?.status === 'pending') return { status: data.status }
     if (data?.status === 'detected') {
       const ids = rumIds(data.ids)
+      // The live check uses the intakes found in this scan, never a site
+      // suggested by page code or by an earlier request.
+      if (ids) delete ids.site
       const result = { status: ids ? 'linked' : 'detected', ids }
-      if (rumConsoles.has(data.intake)) result.console = rumConsoles.get(data.intake)
+      if (!ids) result.missing = ['appId', 'sessionId', 'viewId'].filter(key => !valid(data.ids?.[key]))
+      if (frame.documentId) result.documentId = frame.documentId
+      if (data.multipleIntakes === true) result.multipleIntakes = true
+      else if (rumConsoles.has(data.intake)) result.console = rumConsoles.get(data.intake)
       if (typeof data.version === 'string' && /^v?\d+\.\d+\.\d+[\w.+-]{0,24}$/.test(data.version)) result.version = data.version
       if (typeof data.recording === 'boolean') result.recording = data.recording
       if (Number.isInteger(data.http) && (data.http === 0 || (data.http >= 100 && data.http < 600))) result.http = data.http

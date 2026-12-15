@@ -47,7 +47,7 @@
           <details id="rum-diagnostics" hidden>
             <summary>
               <svg class="icon" aria-hidden="true"><use href="icons/ui.svg#chevron-right"/></svg>
-              Web RUM
+              Web RUM 接入自检
               <span id="rum-status"></span>
             </summary>
             <div id="rum-result"></div>
@@ -225,7 +225,7 @@
           <p class="hint" id="guance-detection"></p>
           <label for="guance-workspace">工作空间 ID（选填）</label>
           <input id="guance-workspace" placeholder="wksp_…" spellcheck="false" aria-describedby="guance-hint">
-          <p class="hint" id="guance-hint">留空只打开站点首页。填写后，按应用、会话和时间在观测云中查询。</p>
+          <p class="hint" id="guance-hint">留空只打开站点首页。填写后可按记录查询 Web RUM 或查看已有回放，链接会包含空间、应用、相关 ID 和时间。</p>
           <p id="guance-error" role="alert"></p>
           <div class="actions">
             <button id="reset-guance" type="button">清除设置</button>
@@ -248,7 +248,7 @@
           </label>
           <label class="trail-option" id="rum-option" hidden>
             <input type="checkbox" id="include-rum">
-            <span>附带 Web RUM ID<span id="rum-count"></span><small>包含应用、会话、页面和可用的操作 ID，分享前请确认。</small></span>
+            <span>附带 Web RUM ID<span id="rum-count"></span><small>包含应用、会话、页面和可用的操作 ID。保存现场时会保留识别到的公网控制台地址。分享前请确认。</small></span>
           </label>
           <label class="trail-option" id="request-body-option" hidden>
             <input type="checkbox" id="include-request-body">

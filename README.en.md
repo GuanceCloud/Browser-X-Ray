@@ -59,7 +59,7 @@ If you see this message after clicking **Enable request history for this site**,
 
 ## Link records to Guance Web RUM
 
-1. Click **Enable for this site**. The panel shows **Web RUM · Linked** when the Guance SDK exposes application, session, and view IDs through `window.DATAFLUX_RUM.getInternalContext()`. If the SDK is missing, local capture still works. Open **Site settings → Capture on this site** to check again.
+1. Click **Enable for this site**. **Web RUM check** shows **Linked** when the Guance SDK exposes application, session, and view IDs through `window.DATAFLUX_RUM.getInternalContext()`. If the SDK is missing, local capture still works. Open **Site settings → Capture on this site** to check again.
 2. Expand a record in **Records** or **Request history**, then open **Web RUM**. Fetch and XHR records retain the IDs from the start of the request, even if the page changes before the response arrives. JavaScript errors and unhandled Promise rejections use the context at the time of the error. An Action ID appears only when the SDK provides one and the match is unambiguous. The extension’s recent actions feature works independently.
 3. Copy one ID using its icon or click **Copy Web RUM IDs** to copy all of them. To find records from the same session in the current list, select **All pages** and paste the Session ID into search. Select **Include Web RUM IDs** when saving or exporting if needed. **Copy summary** omits these fields.
 
@@ -71,13 +71,35 @@ On a site using the Guance Web RUM SDK, expand **Web RUM** at the top of the pan
 - **Find this session**. Click **Set workspace**, check the console URL, enter the workspace ID (`wksp_…`) and save. **View session** filters the session explorer by application and Session ID. The top panel uses the time of the check. An individual record uses the time the request started or the error occurred. Sign in with an account that has access to the workspace.
 - **Use a proxy or private DataKit**. If the extension cannot identify a single site, click **Set Guance site**. Choose or enter a trusted HTTPS console URL such as `https://console.guance.com`. Omit intake URLs, tokens and query parameters.
 
-Settings are stored locally for each website and App ID. In **Link settings**, clear the workspace ID and save to open only the home page again. **Reset** restores automatic detection. Disabling capture for a site also clears its Guance link settings.
+Browser X-Ray stores workspace settings on this device for each website, App ID and detected Guance site. For example, the same app can have separate workspaces in CN3 and CN4. Clear the workspace ID and save to open only the home page again. **Reset** clears the current site's link settings. Disabling capture clears all Guance link settings for that website.
 
-**Why does View session show no data?** A new page view can appear before the session summary. In the Guance explorer, switch **Session** to **View** to the left of the search box. Keep the same `session_id` filter and time range. Open the matching page and compare its `view_id` with the View ID in the extension. Switch back to **Session** and refresh later. If both lists are empty, check the intake site, workspace, application and time range.
+When the extension identifies a single public console at request start or when an error occurs, it keeps that site with the record. A request that finishes after a region change still uses the original region's workspace settings. Snapshots include the detected public console address only if you select **Include Web RUM IDs**. They omit the workspace ID and intake token.
+
+### Investigate a record
+
+After setting a workspace ID, expand **Web RUM** in a record. For example, if saving an order fails, open **Resources** to find the request, then **Replay** to see what happened before the failure.
+
+| Link | What opens in Guance |
+| --- | --- |
+| View session, View | Search by Session ID or View ID from four hours before to one minute after the event. |
+| Resources, Errors | Requests offer **Resources** and JavaScript errors offer **Errors**. Both search by View ID within one minute either side of the request start or error. Use the time and path or error message to identify the right result. |
+| Action, Long tasks | **Action** appears when an Action ID is available. **Long tasks** searches the same View ID and time window for stalls. |
+| Replay | Seek to ten seconds before the request ended or the error occurred. An existing recording and access are required. The top panel uses the time of the check. |
+
+Only following a link sends the workspace, app, relevant IDs and time to the console. The link excludes the business page path, request parameters, bodies, error stacks and intake tokens. The extension leaves sampling unchanged, never starts recording and never uploads data automatically.
+
+**Why does View session show no data?** A new view can appear before the session summary. Return to the original tab, expand the same record and click **View** to search by View ID. Try the session again later. If both lists are empty, check the intake site, workspace, application and time range.
 
 **Why are some IDs missing?** The SDK may still be loading, or the page may have cached a request function before capture started. When several requests to the same endpoint overlap, the extension shows only IDs it can reliably match. If the match is ambiguous, it omits the association.
 
-Expand **Web RUM** at the top of the panel to check the current page’s SDK version (if available), replay status, and latest visible `/v1/write/rum` request. A custom intake path or cross-origin restrictions can hide the HTTP status. **Linked** means the extension obtained IDs locally. Even HTTP 200 cannot confirm ingestion. The extension leaves sampling and replay settings unchanged and does not upload identifiers automatically. Only **View session** sends the search filters to the console. Links exclude intake tokens, request bodies and response bodies.
+### Web RUM check
+
+Expand **Web RUM check**, trigger an API call on the current page and click **Check again**. The panel lists SDK availability and version when available, context IDs, the latest visible `/v1/write/rum` status, the detected console, outgoing trace headers and replay status. Expand **Troubleshooting** for suggestions. **Copy diagnostics** includes available RUM IDs and suggestions. Review them before sharing.
+
+- **No API calls observed**. Trigger a Fetch or XHR call on the current page. Successful calls count even with request history off. The check ignores standard SDK uploads for RUM, logs and replay. It keeps the observation, protocol and sampling flag in worker memory for the current document, page path, app, session and view. The check does not retain the API URL or Trace ID. Trigger another call after navigation, resuming capture or a worker restart.
+- **Not sampled**. A request header may carry a Trace ID even when the SDK omits it from the RUM resource. Expand **Web RUM** on the request and click **Resources** to search by View ID and request time.
+- **None observed** under **Last trace header**. Check the SDK's `allowedTracingUrls` and tracing sample rate. A response Trace ID alone cannot confirm that the outgoing request carried a trace header.
+- **Status unavailable**. A proxy may change the intake path and the browser may hide cross-origin status codes. **Linked** means the extension obtained IDs locally. HTTP 200 and sampling flags cannot confirm ingestion.
 
 ## Read the side panel
 
@@ -108,7 +130,9 @@ Search by path, HTTP method, status code, Trace ID, Web RUM ID, error message, o
 
 ### Trace IDs and related records
 
-Browser X-Ray reads `X-Trace-Id` and W3C `traceparent` from request and response headers, preferring response headers. Hover over the ID to see its source. A JavaScript error can also supply a valid string in its own `traceId` or `trace_id` property.
+Expand a record to see the source, protocol and available sampling flag. When a response echoes the same Trace ID, Browser X-Ray fills in missing protocol and sampling information from the request. If the IDs conflict, the valid response ID wins. If the response has no valid ID, the extension uses the request ID. It recognizes `X-Trace-Id`, W3C `traceparent`, Guance `x-gc-trace-id`, DDTrace, Zipkin B3 single and multiple headers, Jaeger and SkyWalking `sw8`. A JavaScript error can also supply a valid string in its own `traceId` or `trace_id` property.
+
+For convertible 64-bit IDs, expand **Decimal** or **Hexadecimal** to copy the other representation. Search accepts either form. In Guance W3C 64-bit mode, the extension displays the decimal RUM ID when both headers represent the same value. It keeps the original hexadecimal ID available for copying and matching related errors. It never truncates 128-bit IDs.
 
 When a request and an error have the same Trace ID, use **Related errors** or **Related requests** to jump between them. If several records match, pick one from the list. Matching stays within the selected pages of the current live view or a single saved snapshot. If no ID is available, compare timestamps, paths, response bodies, and stack traces.
 

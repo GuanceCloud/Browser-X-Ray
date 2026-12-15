@@ -1,4 +1,5 @@
 import { prepareUpload, readPageUpload, requestPreview, sanitizedQuery } from './responses.js';
+import { findTrace, mergeTrace } from './trace.js';
 
 const filter = { urls: ['http://*/*', 'https://*/*'] };
 const pendingKey = 'pendingRequests';
@@ -13,23 +14,6 @@ export function isSlowRequest(event) {
     event.durationMs >= (event.slowThresholdMs ?? SLOW_REQUEST_MS);
 }
 
-function findTrace(headers = [], source) {
-  for (const name of ['x-trace-id', 'traceparent']) {
-    const value = headers.find(header => header.name.toLowerCase() === name)?.value?.trim();
-    if (!value) continue;
-
-    let traceId;
-    if (name === 'x-trace-id') {
-      if (/^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,127}$/.test(value)) traceId = value;
-    } else {
-      const match = /^([0-9a-f]{2})-([0-9a-f]{32})-([0-9a-f]{16})-[0-9a-f]{2}(-\S+)?$/.exec(value);
-      if (match && match[1] !== 'ff' && !(match[1] === '00' && match[4]) &&
-          !/^0+$/.test(match[2]) && !/^0+$/.test(match[3])) traceId = match[2];
-    }
-    if (traceId) return { traceId, traceSource: source + ' ' + name };
-  }
-}
-
 function pageOrigin(details) {
   try {
     const url = new URL(details.type === 'main_frame' ? details.url : details.initiator);
@@ -41,7 +25,7 @@ function pageOrigin(details) {
 
 export function registerNetwork({
   isEnabled, getRequestContext, getResponse, appendEvent, getSlowThreshold = () => SLOW_REQUEST_MS,
-  isRecallEnabled = () => false, isQueryEnabled = () => false
+  isRecallEnabled = () => false, isQueryEnabled = () => false, observeTrace
 }) {
   const pending = new Map();
   const tasks = new Map();
@@ -170,12 +154,19 @@ export function registerNetwork({
     inOrder(id, () => start(details, contextAtStart));
   }
 
-  function updateTrace(details, trace) {
+  function updateTrace(details, trace, phase) {
     const id = details.requestId;
     inOrder(id, async () => {
       const request = pending.get(id);
+      // Wait for the initiating page context, even on untraced successes.
+      // SDK uploads must not count as business API calls in the self-check.
+      if (phase === 'sent' && request?.context?.rum && details.documentId &&
+          details.type === 'xmlhttprequest' && details.frameId === 0 && details.method !== 'OPTIONS' &&
+          !/\/v1\/write\/(?:rum(?:\/replay)?|logging|replay)\/?$/.test(new URL(details.url).pathname)) {
+        observeTrace?.(request, details.documentId, details.timeStamp, trace?.traceProtocol, trace?.traceSampled);
+      }
       if (request === null || (!trace && !request?.trace)) return;
-      if (request) return remember(id, { ...request, trace });
+      if (request) return remember(id, { ...request, trace: phase === 'response' ? mergeTrace(request.trace, trace) : trace });
       // The listener can be enabled midway through a request.
       await start(details, contextFor(details).catch(() => null), trace);
     });
@@ -200,17 +191,17 @@ export function registerNetwork({
         match.pageUpload = await readPageUpload(source, request.startedAt, headers);
       });
     }
-    updateTrace(details, findTrace(details.requestHeaders, '请求头'));
+    updateTrace(details, findTrace(details.requestHeaders, '请求头'), 'sent');
   }
 
   function onResponseStarted(details) {
     const trace = findTrace(details.responseHeaders, '响应头');
-    if (trace) updateTrace(details, trace);
+    if (trace) updateTrace(details, trace, 'response');
   }
 
   // The next hop reuses the request ID and start time, but has its own trace.
   function onBeforeRedirect(details) {
-    updateTrace(details, undefined);
+    updateTrace(details, undefined, 'redirect');
   }
 
   async function finish(details, failed, match) {
@@ -253,7 +244,7 @@ export function registerNetwork({
       ...(query && { query }),
       status: details.statusCode ?? null,
       ...(details.error && { networkError: details.error }),
-      ...(findTrace(details.responseHeaders, '响应头') ?? request?.trace)
+      ...mergeTrace(request?.trace, findTrace(details.responseHeaders, '响应头'))
     }, origin, { recall, incident });
   }
 
