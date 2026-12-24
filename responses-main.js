@@ -2,7 +2,7 @@
 // per-document ID. Neither the response nor its URL is broadcast on the DOM.
 (() => {
   const key = Symbol.for('browser-x-ray.responses')
-  if (window !== window.top || window[key]?.capturesRumSite) return
+  if (window !== window.top || window[key]?.supportsRumDebug) return
   // A previous hook can survive an extension update in an already-open document.
   // Restore the page's original methods before installing the new hook.
   if (window[key]) window.dispatchEvent(new Event('browser-x-ray:stop-capture'))
@@ -31,7 +31,10 @@
   let siteScope
   let site
   function invalidateSite(entries) {
-    if (entries.some(entry => entry.name.includes('/v1/write/rum'))) siteScope = undefined
+    if (!entries.some(entry => entry.name.includes('/v1/write/rum'))) return
+    siteScope = undefined
+    const debug = window[key]?.debug
+    if (debug) debug.intakeChanged = true
   }
   function captureSite(appId, sessionId, viewId) {
     if (!consoles?.size) return
@@ -93,6 +96,9 @@
     const page = (location.pathname + route).slice(0, 2048)
     while (starts.length && (starts.length >= 128 || start - starts[0].start >= matchWindow)) starts.shift()
     const entry = { method, url, start, page, rum: rumContext() }
+    if (entry.rum) {
+      try { entry.debugKey = window[key]?.debug?.key() } catch {}
+    }
     starts.push(entry)
     clearTimeout(expiry)
     expiry = setTimeout(() => { starts.length = 0 }, matchWindow)
@@ -100,6 +106,7 @@
   }
 
   function reset() {
+    try { window[key]?.debug?.stop() } catch {}
     clearTimeout(expiry)
     intakeObserver?.disconnect()
     intakeObserver = siteScope = site = undefined
@@ -257,14 +264,21 @@
       return result
     }
     return result.then(response => {
+      track(request, response)
       try {
         inspect(request, response, response.status, response.url, name => response.headers.get(name), readFetch)
       } catch { discard(request) }
       return response
     }, error => {
+      track(request, error)
       discard(request)
       throw error
     })
+  }
+
+  function track(request, value) {
+    if (!request.entry.debugKey) return
+    try { window[key]?.debug?.track('resource', request.entry.debugKey, value) } catch {}
   }
 
   function open(method, url) {
@@ -283,6 +297,7 @@
     if (!meta) return Reflect.apply(originalSend, this, args)
     const request = begin(meta.method, meta.url)
     if (!request) return Reflect.apply(originalSend, this, args)
+    track(request, this)
     if (request.recall && /^(PATCH|DELETE)$/.test(request.method)) {
       try { rememberUpload(request, args[0]) } catch {}
     }
@@ -350,7 +365,10 @@
         }
       }
       first.requestId = first.ambiguous ? null : options.requestId
-      if (!first.ambiguous || first.rum) return { page: first.page, rum: first.rum, candidates: candidates.length }
+      if (!first.ambiguous || first.rum) return {
+        page: first.page, rum: first.rum, candidates: candidates.length,
+        debugKey: first.ambiguous ? undefined : first.debugKey
+      }
       return
     }
     if (!documentId || !options.requestId) return
@@ -376,6 +394,8 @@
   window[key].capturesRecall = true
   window[key].capturesUploads = true
   window[key].capturesRumSite = true
+  window[key].supportsRumDebug = true
+  window[key].rumSite = captureSite
   window[key].rumContext = rumContext
   window.fetch = fetch
   proto.open = open

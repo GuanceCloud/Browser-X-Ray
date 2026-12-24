@@ -37,6 +37,7 @@ export async function appendRecall(tabId, event) {
   const value = JSON.stringify(event)
   const bytes = encoder.encode(value).length + 1024
   const row = { key, tabId, origin, timestamp, bytes }
+  if (event.debugKey) row.debugKey = event.debugKey
   const total = index.reduce((sum, item) => sum + item.bytes, 0)
   const limit = Math.min(budget, total + storage.QUOTA_BYTES - used - reserve)
   if (bytes > limit) return false
@@ -68,6 +69,21 @@ export async function appendRecall(tabId, event) {
     if (/quota|storage.*limit/i.test(error.message)) return false
     throw error
   }
+}
+
+// Read only rows identified by an actual SDK object match. No body scan.
+export async function linkRecall(tabId, origin, matches, attach) {
+  const rows = (await readIndex()).filter(row =>
+    row.tabId === tabId && row.origin === origin && matches.has(row.debugKey))
+  if (!rows.length) return
+  const storage = chrome.storage.session
+  const data = await storage.get(rows.map(row => row.key))
+  const changes = {}
+  for (const row of rows) {
+    const event = data[row.key] && JSON.parse(data[row.key])
+    if (event && attach(event, matches.get(event.debugKey))) changes[row.key] = JSON.stringify(event)
+  }
+  if (Object.keys(changes).length) await storage.set(changes)
 }
 
 export async function listRecall(tabId, origin) {

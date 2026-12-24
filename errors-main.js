@@ -25,7 +25,8 @@
     delete window[installed]
   }, options)
 
-  function report(errorType, value, message, fallbackStack) {
+  function report(event, value, message, fallbackStack) {
+    const errorType = event.type
     let stack = fallbackStack
     let traceId
     let traceSource
@@ -56,10 +57,19 @@
       // Keep the browser's own message/location when a thrown value is unreadable.
     }
     let rum
-    try { rum = window[Symbol.for('browser-x-ray.responses')]?.rumContext?.() } catch {}
+    let debugKey
+    try {
+      const hook = window[Symbol.for('browser-x-ray.responses')]
+      rum = hook?.rumContext?.()
+      if (rum && hook.debug) {
+        debugKey = hook.debug.key()
+        hook.debug.track('error', debugKey, value, event)
+      }
+    } catch {}
     const payload = JSON.stringify({
       errorType,
       rum,
+      debugKey,
       traceId,
       traceSource,
       message: (message || (errorType === 'error' ? 'Uncaught error' : 'Unhandled promise rejection')).slice(0, 1000),
@@ -75,11 +85,11 @@
   window.addEventListener('error', (event) => {
     if (!event.isTrusted || event.target !== window || !(event instanceof ErrorEvent)) return
     const location = event.filename ? event.filename + ':' + event.lineno + ':' + event.colno : ''
-    report('error', event.error, event.message, location)
+    report(event, event.error, event.message, location)
   }, options)
 
   window.addEventListener('unhandledrejection', (event) => {
-    if (event.isTrusted) report('unhandledrejection', event.reason, '', '')
+    if (event.isTrusted) report(event, event.reason, '', '')
   }, options)
 
   window.dispatchEvent(new Event('browser-x-ray:main-ready'))

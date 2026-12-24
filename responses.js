@@ -1,4 +1,4 @@
-import { rumConsoles, rumIds } from './rum.js'
+import { rumConsoles, rumContext, validDebugKey } from './rum.js'
 
 // Treat all MAIN-world values as untrusted. Only return plain, bounded text
 // to the event store. Never persist the URL used to disambiguate requests.
@@ -254,8 +254,9 @@ export async function requestPageContext(details) {
     // Only accept a relative route from the page hook. Never trust its origin.
     if (typeof source?.page === 'string' && source.page.startsWith('/') &&
         !/[?\x00-\x1f]/.test(source.page)) {
-      const rum = rumIds(source.rum)
-      return { page: source.page.slice(0, 2048), ...(rum && { rum }) }
+      const rum = rumContext(source.rum)
+      const unique = rum && source.candidates === 1 && validDebugKey(source.debugKey)
+      return { page: source.page.slice(0, 2048), ...(rum && { rum }), ...(unique && { debugKey: source.debugKey }) }
     }
   } catch {
     group.incomplete = true

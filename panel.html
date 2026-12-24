@@ -98,6 +98,9 @@
           <button type="button" role="tab" id="recall-tab" aria-controls="recall-events" aria-selected="false" tabindex="-1">
             <svg class="icon" aria-hidden="true"><use href="icons/ui.svg#history"/></svg>请求回溯
           </button>
+          <button type="button" role="tab" id="rum-debug-tab" aria-controls="rum-debug" aria-selected="false" tabindex="-1">
+            <svg class="icon" aria-hidden="true"><use href="icons/ui.svg#layers"/></svg>RUM 调试
+          </button>
         </div>
       </section>
       <div id="feedback" role="status"></div>
@@ -137,6 +140,46 @@
           <input type="checkbox" id="report-rum">
           复制或导出报告时附带 Web RUM ID
         </label>
+      </section>
+      <section id="rum-debug" role="tabpanel" aria-labelledby="rum-debug-tab" hidden>
+        <div id="debug-intro">
+          <h2>实时查看 SDK 事件</h2>
+          <p class="hint">查看开启后的页面、操作、资源、错误和长任务，区分已采集和被过滤的事件。</p>
+          <p class="recall-limits">仅当前标签页 · 最近 100 条</p>
+          <p class="hint">调试列表只留在侧栏内存中。停止调试、关闭侧栏或切换标签页会清空列表。匹配到的事件 ID 随原记录保留。</p>
+          <label class="trail-option">
+            <input type="checkbox" id="debug-values">
+            <span>预览自定义属性值<small>默认只显示属性名。仅预览经过筛选的简单值，仍可能包含业务信息。</small></span>
+          </label>
+          <p id="debug-notice" role="status" hidden></p>
+          <button type="button" class="primary" id="debug-start">开始调试</button>
+        </div>
+        <div id="debug-live" hidden>
+          <div class="debug-toolbar">
+            <strong id="debug-state">调试中</strong>
+            <span id="debug-app" class="rum-app"></span>
+            <button type="button" class="square" id="debug-clear" title="清空调试列表" aria-label="清空调试列表">
+              <svg class="icon" aria-hidden="true"><use href="icons/ui.svg#trash-2"/></svg>
+            </button>
+            <button type="button" class="outline" id="debug-stop">停止调试</button>
+          </div>
+          <div id="debug-count"></div>
+          <p class="hint" id="debug-intake"></p>
+          <div class="debug-tools">
+            <select id="debug-type" aria-label="事件类型">
+              <option value="">全部事件</option>
+              <option value="view">View</option>
+              <option value="action">Action</option>
+              <option value="resource">Resource</option>
+              <option value="error">Error</option>
+              <option value="long_task">Long Task</option>
+              <option value="filtered">已过滤</option>
+            </select>
+            <input type="search" id="debug-search" placeholder="搜索名称、属性或 ID…" aria-label="搜索调试事件" maxlength="128" autocomplete="off">
+          </div>
+          <p id="debug-empty" class="hint" role="status"></p>
+          <div id="debug-events"></div>
+        </div>
       </section>
       <section id="records">
         <div id="recall-intro" hidden>
@@ -248,7 +291,7 @@
           </label>
           <label class="trail-option" id="rum-option" hidden>
             <input type="checkbox" id="include-rum">
-            <span>附带 Web RUM ID<span id="rum-count"></span><small>包含应用、会话、页面和可用的操作 ID。保存现场时会保留识别到的公网控制台地址。分享前请确认。</small></span>
+            <span>附带 Web RUM ID<span id="rum-count"></span><small>包含应用、会话、页面和可用的操作、资源、错误 ID。保存现场时会保留识别到的公网控制台地址。分享前请确认。</small></span>
           </label>
           <label class="trail-option" id="request-body-option" hidden>
             <input type="checkbox" id="include-request-body">

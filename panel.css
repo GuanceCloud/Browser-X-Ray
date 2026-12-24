@@ -785,7 +785,7 @@ dialog::backdrop { background: #0b142d60; overflow: hidden; overscroll-behavior:
 /* Separate ordinary records from the short-lived request history. */
 #mode-tabs {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 3px;
   margin-bottom: 9px;
   padding: 3px;
@@ -800,18 +800,18 @@ dialog::backdrop { background: #0b142d60; overflow: hidden; overscroll-behavior:
   font-weight: 650;
   box-shadow: 0 1px 3px #18264a25;
 }
-#recall-tab.enabled::after {
+#mode-tabs .enabled::after, #debug-state::before {
   content: "";
   width: 6px;
   height: 6px;
   background: var(--green);
   border-radius: 50%;
 }
-#recall-intro { padding: 14px; margin-top: 14px; border: 1px solid var(--line); border-radius: 10px }
-#recall-intro .hint { margin-top: 8px }
+:is(#recall-intro, #debug-intro) { padding: 14px; margin-top: 14px; border: 1px solid var(--line); border-radius: 10px }
+:is(#recall-intro, #debug-intro) .hint { margin-top: 8px }
 .recall-limits { font-size: 12px; font-weight: 600; color: var(--brand); margin-top: 12px }
-#recall-intro .trail-option { margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--line) }
-#enable-recall { margin-top: 15px; width: 100%; min-height: 36px }
+:is(#recall-intro, #debug-intro) .trail-option { margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--line) }
+#enable-recall, #debug-start { margin-top: 15px; width: 100%; min-height: 36px }
 #recall-options { padding: 0 3px }
 #recall-options > summary { font-weight: 550; font-size: 12px; color: var(--text) }
 #recall-options[open] > summary .icon { transform: rotate(90deg) }
@@ -884,4 +884,53 @@ dialog::backdrop { background: #0b142d60; overflow: hidden; overscroll-behavior:
   #mode-tabs button { font-size: 12px; gap: 4px }
   #mode-tabs button .icon { display: none }
   #recall-options > summary .hint { font-size: 11px }
+}
+
+#debug-notice { margin-top: 12px; padding: 9px; border-radius: 6px; background: var(--surface); color: var(--amber); font-size: 12px }
+.debug-toolbar, #debug-state, .debug-line { display: flex; gap: 7px; align-items: center }
+#debug-state { flex: none; font-size: 14px; color: var(--green) }
+#debug-app { margin-right: auto }
+#debug-count { margin: 5px 0 2px; font-size: 12px; font-variant-numeric: tabular-nums; font-weight: 600 }
+#debug-intake { font-size: 11.5px }
+.debug-tools {
+  display: grid; grid-template-columns: minmax(0, 32%) minmax(0, 1fr); gap: 6px;
+  position: sticky; top: 48px; z-index: 2; background: var(--paper); padding: 9px 0;
+}
+#debug-type, #debug-search { padding-inline: 6px; font-size: 12px }
+#debug-empty { margin-top: 24px; padding: 18px; text-align: center; border-radius: 8px; background: var(--surface) }
+.debug-event { border: 1px solid var(--line); border-radius: 9px; margin-bottom: 7px; overflow: clip }
+.debug-summary { display: block; padding: 9px 10px }
+summary.debug-summary:hover { background: var(--surface) }
+summary.debug-summary:focus-visible { outline-offset: -2px }
+.debug-line { font-size: 12px; font-weight: 550; color: var(--text); font-variant-numeric: tabular-nums }
+.debug-tag { font-weight: 650; padding: 1px 6px; background: var(--trace); color: var(--brand); border-radius: 5px }
+.debug-event[data-type="action"] .debug-tag { color: var(--green); background: color-mix(in srgb, var(--green) 10%, var(--paper)) }
+.debug-event[data-type="error"] .debug-tag { color: var(--red); background: var(--red-tint) }
+.debug-event[data-type="long_task"] .debug-tag { color: var(--amber); background: color-mix(in srgb, var(--amber) 11%, var(--paper)) }
+.debug-event[data-type="view"] .debug-tag { color: var(--text); background: var(--hover) }
+.debug-line time { font-size: 11px; margin-left: auto; color: var(--muted); font-family: var(--mono) }
+.debug-line .icon { height: 14px; width: 14px }
+.debug-event[open] .debug-line .icon { transform: rotate(90deg) }
+.debug-name { white-space: nowrap; text-overflow: ellipsis; overflow: hidden; margin-top: 5px }
+.debug-event[open] .debug-name { white-space: normal }
+.debug-event.filtered { background: var(--surface) }
+.filtered .debug-name { font-size: 12px; color: var(--amber) }
+.debug-failed { color: var(--red) }
+.debug-duration { color: var(--muted); margin-right: 3px }
+.debug-body { padding: 0 10px 10px }
+.debug-fields {
+  display: grid; grid-template-columns: minmax(60px, 30%) minmax(0, 1fr); gap: 3px 8px;
+  font-size: 12px; color: var(--muted); padding-top: 7px; margin-bottom: 6px; border-top: 1px solid var(--line);
+}
+.debug-fields code { font: 12px/1.5 var(--mono); color: var(--text); user-select: all }
+.debug-attributes { display: block; font-size: 12px; margin: 8px 0 4px }
+@media (max-width: 438px) {
+  #mode-tabs button:lang(en) { font-size: 12px; gap: 3px }
+  #mode-tabs button:lang(en) .icon { display: none }
+  #mode-tabs:lang(en) { grid-template-columns: 0.85fr 1.25fr 1fr }
+}
+@media (max-width: 320px) {
+  #mode-tabs button:lang(en) { line-height: 1.15 }
+  .debug-line { gap: 4px }
+  .debug-line time { font-size: 10px }
 }

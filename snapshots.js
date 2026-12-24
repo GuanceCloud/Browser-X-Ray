@@ -47,7 +47,7 @@ export function saveSnapshot({ origin, page, note, events, includeResponses = fa
     id: crypto.randomUUID(), createdAt: Date.now(), count: events.length,
     origin, page, note: note.trim().slice(0, 100),
     ...(events.some(event => event.recall) && { recall: true }),
-    events: events.map(({ responseBody, requestBody, trail, query, rum, ...event }) => {
+    events: events.map(({ responseBody, requestBody, trail, query, rum, debugKey, ...event }) => {
       if (includeRum && rum) event.rum = rumIds(rum)
       if (includeRequestBody && requestBody) event.requestBody = requestBody
       else if (requestBody) event.requestBodyReason = '保存现场时未包含请求体'

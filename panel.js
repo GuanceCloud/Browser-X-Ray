@@ -4,6 +4,7 @@ import { redactText } from './responses.js'
 import { SNAPSHOT_RETENTION_MS } from './snapshots.js'
 import { applyLanguage, locale, pick, t } from './i18n.js'
 import { consoleOrigin, diagnoseRum, guanceLink, rumConsoles, rumViewKey, validWorkspace } from './rum.js'
+import { readDebug, startDebug } from './rum-debug.js'
 
 const byId = id => document.getElementById(id)
 const settingsToggle = byId('settings-toggle')
@@ -73,6 +74,7 @@ let current = { events: [], enabledSites: [], slowThresholdMs: SLOW_REQUEST_MS }
 let snapshot = null
 let liveView = newView(followPage)
 let recallActive = false
+let debugActive = false
 let recallView = newView('')
 let savedView
 let busy = false
@@ -250,7 +252,8 @@ function disclosure(name, label) {
 
 function rumFields(ids) {
   return [['App ID', ids.appId], ['Session ID', ids.sessionId], ['View ID', ids.viewId],
-    ...(ids.actionId ? [['Action ID', ids.actionId]] : [])]
+    ['Action ID', ids.actionId], ['Resource ID', ids.resourceId], ['Error ID', ids.errorId],
+    ['Long Task ID', ids.longTaskId], ['Trace ID', ids.traceId]].filter(([, value]) => value)
 }
 
 function rumRows(fields) {
@@ -278,12 +281,12 @@ function guanceAnchor(className) {
   return link
 }
 
-function guanceRow(origin, ids, timestamp, kind, occurredAt = timestamp) {
+function guanceRow(origin, ids, timestamp, kind, occurredAt = timestamp, traceId) {
   const row = element('div', 'guance-row')
   const edit = element('button', 'guance-edit')
   edit.type = 'button'
   edit.setAttribute('aria-haspopup', 'dialog')
-  const scope = { origin, ids, timestamp, kind, occurredAt, key: origin + '/' + ids?.appId }
+  const scope = { origin, ids, timestamp, kind, occurredAt, traceId, key: origin + '/' + ids?.appId }
   guanceRows.set(row, scope)
   edit.addEventListener('click', () => editGuance(scope))
   const replay = guanceAnchor('guance-target')
@@ -323,12 +326,24 @@ function updateGuanceRow(row) {
   if (scope.destination === destination) return
   scope.destination = destination
   const [link, replay, edit, shortcuts] = row.children
-  const url = guanceLink(site, workspace, scope.ids, scope.timestamp)
+  const { kind, ids } = scope
+  const primary = kind === 'request' && ids?.resourceId ? 'resource' :
+    kind === 'error' && ids?.errorId ? 'error' :
+    kind === 'long_task' && ids?.longTaskId ? 'long_task' :
+    kind === 'action' && ids?.actionId ? 'action' : kind === 'view' ? 'view' : 'session'
+  const labels = {
+    session: pick('查看会话', 'View session'), view: pick('页面', 'View'), action: pick('操作', 'Action'),
+    resource: pick('本条资源', 'This resource'), error: pick('本条错误', 'This error'),
+    long_task: pick('本条长任务', 'This long task')
+  }
+  const url = guanceLink(site, workspace, ids, scope.timestamp, primary)
   const linked = !!url && validWorkspace(workspace) && !!scope.ids
   link.hidden = !url
+  if (linked) link.dataset.target = primary
+  else delete link.dataset.target
   if (url) {
     link.href = url
-    const label = linked ? pick('查看会话', 'View session') : pick('打开观测云', 'Open Guance')
+    const label = linked ? labels[primary] : pick('打开观测云', 'Open Guance')
     link.replaceChildren(label, icon('external-link'))
     link.title = pick('在新标签页打开 ', 'Open in a new tab · ') + new URL(url).host
   } else link.removeAttribute('href')
@@ -348,8 +363,9 @@ function updateGuanceRow(row) {
   replay.replaceChildren(pick('回放现场', 'Replay'), icon('external-link'))
   replay.title = replay.textContent + ' · ' + link.title
 
-  const add = (target, label) => {
-    const href = guanceLink(site, workspace, scope.ids, scope.timestamp, target)
+  const add = (target, label = labels[target]) => {
+    if (primary === target) return
+    const href = guanceLink(site, workspace, scope.ids, scope.timestamp, target, scope.traceId)
     if (!href) return
     const anchor = guanceAnchor('guance-target')
     anchor.dataset.target = target
@@ -358,10 +374,14 @@ function updateGuanceRow(row) {
     anchor.append(label, icon('external-link'))
     shortcuts.append(anchor)
   }
-  if (scope.kind === 'request') add('resource', pick('资源', 'Resources'))
-  if (scope.kind === 'error') add('error', pick('错误', 'Errors'))
-  add('view', pick('页面', 'View'))
-  if (scope.ids.actionId) add('action', pick('操作', 'Action'))
+  if (kind === 'request') {
+    add('resource', pick('资源', 'Resources'))
+    if (ids.traceId || scope.traceId) add('trace', pick('APM 链路', 'APM trace'))
+  }
+  if (kind === 'error') add('error', pick('错误', 'Errors'))
+  add('session')
+  add('view')
+  if (ids.actionId) add('action')
   add('long_task', pick('长任务', 'Long tasks'))
   const replayTime = scope.kind ? pick('事发前', 'before the event') : pick('检测前', 'before this check')
   shortcuts.append(element('p', 'hint', pick(
@@ -380,6 +400,10 @@ function refreshGuanceRows() {
   }
   const diagnostic = byId('rum-result').querySelector('.guance-row')
   if (diagnostic) updateGuanceRow(diagnostic)
+  for (const event of debugging?.events ?? []) {
+    const row = event.card?.querySelector('.guance-row')
+    if (row) updateGuanceRow(row)
+  }
 }
 
 function editGuance(scope) {
@@ -450,7 +474,8 @@ function rumDetails(event) {
   const copy = copyButton(() => fields.map(([key, id]) => key + ': ' + id).join('\n'),
     ' Web RUM ID', false, pick('复制关联信息', 'Copy Web RUM IDs'))
   copy.className = 'copy-rum'
-  details.append(rumRows(fields), guanceRow(event.origin, ids, trailDeltaBase(event), event.kind, event.timestamp), copy)
+  details.append(rumRows(fields), guanceRow(event.origin, ids, trailDeltaBase(event), event.kind, event.timestamp,
+    event.traceSampled === false ? undefined : event.traceId), copy)
   details.addEventListener('toggle', () => {
     if (details.open && !snapshot && (!lastRum?.console || !matchesCurrentRum(ids))) void checkRum()
   })
@@ -503,6 +528,7 @@ function rumChecks({ version, ids, missing, recording, http, multipleIntakes, co
 
 function renderRum(data) {
   lastRum = data
+  renderDebugStatus()
   const { status, ids } = data
   const label = {
     linked: pick('已关联', 'Linked'),
@@ -1134,9 +1160,18 @@ function releaseCards(view) {
 }
 
 function cardFor(view, event, expanded = false) {
-  if (view.cards.has(event.id)) return view.cards.get(event.id)
+  const old = view.cards.get(event.id)
+  if (old) {
+    // The SDK may finish assembling an event after its incident is visible.
+    const key = event.rum?.resourceId || event.rum?.errorId
+    if (!key || old.dataset.linked === key) return old
+    view.disclosures.set(event.id, [...old.querySelectorAll('details[open]')].map(node => node.classList[0]))
+    old.remove()
+  }
   const open = view.disclosures.get(event.id)
   const card = eventCard(event, open ? open.includes('record') : expanded)
+  const linked = event.rum?.resourceId || event.rum?.errorId
+  if (linked) card.dataset.linked = linked
   if (open) {
     for (const detail of card.querySelectorAll('.event-body details')) detail.open = open.includes(detail.classList[0])
     view.disclosures.delete(event.id)
@@ -1174,10 +1209,224 @@ function renderTimeline(events, view) {
   }
 }
 
-function switchMode(recall, anchor) {
-  if (busy || snapshot || !current.enabled || recall === recallActive) return
-  activeView().scroll = window.scrollY
+// A debug session belongs to one open side panel and one top-level document.
+// Unlike request history, debug events never go to the worker or storage.
+let debugging
+let debugNotice
+const debugList = byId('debug-events')
+const debugType = byId('debug-type')
+const debugSearch = byId('debug-search')
+const debugTypes = { view: 'View', action: 'Action', resource: 'Resource', error: 'Error', long_task: 'Long Task' }
+
+function renderDebugStatus() {
+  const live = !!debugging?.ready
+  byId('rum-debug-tab').classList.toggle('enabled', live)
+  byId('debug-intro').hidden = live
+  byId('debug-live').hidden = !live
+  if (live) {
+    const { events, lost } = debugging
+    const latest = events.find(e => e.ids)
+    const app = byId('debug-app')
+    app.textContent = app.title = latest?.ids.appId || lastRum?.ids?.appId || ''
+    const filtered = events.filter(e => e.reason).length
+    const count = events.length - filtered
+    byId('debug-count').textContent = pick('已采集 ' + count + ' · 已过滤 ' + filtered,
+      count + ' collected · ' + filtered + ' filtered') +
+      (lost ? pick(' · 已移除 ' + lost, ' · ' + lost + ' evicted') : '')
+    const http = lastRum?.http
+    const result = http ? 'HTTP ' + http : http === 0 ? pick('状态不可见', 'status hidden') : pick('未观察到', 'not observed')
+    byId('debug-intake').textContent = pick('最近批次上报 ' + result + '，单条入库请到观测云核对。',
+      'Last batch · ' + result + '. Check Guance for individual events.')
+    byId('debug-clear').disabled = !events.length
+    return
+  }
+  const notice = byId('debug-notice')
+  const reason = current.paused ? 'paused' : debugNotice ?? (lastRum?.status === 'absent' ? 'absent' : '')
+  const tips = {
+    paused: pick('已暂停采集。请先恢复采集。', 'Resume capture to start debugging.'),
+    absent: pick('未检测到 DATAFLUX_RUM。请在接入 Web RUM 的页面重试。', 'No DATAFLUX_RUM detected. Try a site with Web RUM.'),
+    refresh: pick('请刷新业务页面以加载新版采集脚本。', 'Reload the page to update the capture script.'),
+    unsupported: pick('请确认 Web RUM 已初始化并支持实时调试。旧版 SDK 仍可使用接入自检和页面范围查询。',
+      'Check that Web RUM is ready and supports live debugging. Older SDKs still support checks and view-based queries.'),
+    busy: pick('此页面已有调试会话。请先结束它，或稍后重试。', 'Another debugger is active. Stop it or retry shortly.'),
+    changed: pick('页面已更新或调试已断开。请重新开始调试。', 'The page changed or disconnected. Start debugging again.')
+  }
+  notice.textContent = tips[reason] || ''
+  notice.hidden = !notice.textContent
+  byId('debug-start').disabled = !!current.paused || !!debugging
+}
+
+function debugReason(reason) {
+  if (reason === 'beforeSend') return pick('beforeSend 过滤', 'Filtered by beforeSend')
+  if (reason === 'rateLimit') return pick('SDK 限流', 'Rate limited')
+  if (reason === 'session') return pick('会话未采集', 'Session not tracked')
+}
+
+function debugCard(event) {
+  const { type, ids, reason, date, ms } = event
+  const reasonText = debugReason(reason)
+  const title = reasonText || [event.method, event.name].filter(Boolean).join(' ') ||
+    (type === 'long_task' ? pick('主线程阻塞', 'Main thread blocked') : debugTypes[type])
+  const row = element(reason ? 'div' : 'details', 'debug-event')
+  row.dataset.type = type
+  row.classList.toggle('filtered', !!reason)
+  const header = element(reason ? 'div' : 'summary', 'debug-summary')
+  const line = element('div', 'debug-line')
+  line.append(element('span', 'debug-tag', debugTypes[type]))
+  if (event.status != null) line.append(element('span', event.status >= 400 || !event.status ? 'debug-failed' : '', String(event.status)))
+  if (ms != null && !reason) line.append(element('span', 'debug-duration', formatDuration(ms)))
+  line.append(element('time', '', formatClockMs(date)))
+  if (!reason) line.append(icon('chevron-right'))
+  const name = element('div', 'debug-name', title)
+  name.title = title
+  header.append(line, name)
+  row.append(header)
+  if (reason) return row
+  // Build the heavier links and copy controls only when inspected.
+  row.addEventListener('toggle', () => {
+    if (!row.open || row.childElementCount > 1) return
+    const body = element('div', 'debug-body')
+    const tags = [['service', event.service], ['env', event.env], ['version', event.version]].filter(([, value]) => value)
+    if (ids) tags.push([pick('会话采样', 'Session'), pick('已采样', 'Sampled') +
+      (event.sampleRate == null ? '' : pick(' · 配置 ', ' · rate ') + event.sampleRate + '%')])
+    if (tags.length) {
+      const tagsBox = element('div', 'debug-fields')
+      for (const [key, value] of tags) tagsBox.append(element('span', '', key), element('code', '', value))
+      body.append(tagsBox)
+    }
+    const fields = ids ? rumFields(ids) : []
+    if (event.traceId && !ids?.traceId) fields.push(['Trace ID', event.traceId])
+    if (fields.length) body.append(rumRows(fields))
+    if (ids) {
+      const kind = type === 'resource' ? 'request' : type
+      const at = type === 'resource' ? date + (ms || 0) : date
+      body.append(guanceRow(current.origin, ids, date, kind, at, event.traceId))
+    }
+    if (event.fields.length) {
+      body.append(element('strong', 'debug-attributes', pick('自定义属性', 'Custom attributes')))
+      const attrs = element('div', 'debug-fields')
+      for (const [key, value] of event.fields) {
+        attrs.append(element('span', '', key), element('code', '', value ?? pick('未展示', 'Hidden')))
+      }
+      body.append(attrs)
+    }
+    row.append(body)
+  })
+  return row
+}
+
+function renderDebugEvents(relabel = false) {
+  if (!debugging?.ready) {
+    renderDebugStatus()
+    return
+  }
+  const type = debugType.value
+  const query = debugSearch.value.trim().toLowerCase()
+  let index = 0
+  for (const event of debugging.events) {
+    const selected = type === 'filtered' ? event.reason : !type || event.type === type
+    if (relabel && event.card) {
+      const old = event.card
+      event.card = debugCard(event)
+      event.card.open = old.open
+      old.replaceWith(event.card)
+    }
+    if (!selected || (query && !event.search.includes(query))) {
+      event.card?.remove()
+      continue
+    }
+    event.card ??= debugCard(event)
+    place(debugList, event.card, index++)
+  }
+  const empty = byId('debug-empty')
+  empty.hidden = index !== 0
+  empty.textContent = debugging.events.length ? pick('没有匹配的事件。', 'No matching events.') :
+    pick('正在监听。请在页面上点击、切换路由或发起请求。', 'Listening. Click, navigate within the page or trigger a request.')
+  renderDebugStatus()
+}
+
+function stopDebug(reason) {
+  const session = debugging
+  debugging = undefined
+  debugNotice = reason
+  if (session) {
+    clearTimeout(session.timer)
+    void readDebug(session, 'stop').catch(() => {})
+  }
+  debugList.replaceChildren()
+  debugType.value = debugSearch.value = ''
+  byId('debug-values').checked = false
+  renderDebugStatus()
+}
+
+async function pollDebug(session, clear = false) {
+  const version = ++session.version
+  clearTimeout(session.timer)
+  const batch = await readDebug(session, clear ? 'clear' : 'take').catch(() => undefined)
+  if (session !== debugging || session.version !== version) return
+  if (!batch) return stopDebug('changed')
+  if (clear) {
+    debugList.replaceChildren()
+    session.events = []
+    session.lost = 0
+  }
+  if (batch.events.length) {
+    const matches = []
+    for (const event of batch.events) {
+      if (event.key) matches.push({ key: event.key, ids: event.ids })
+      delete event.key
+      event.search = [event.name, event.method, event.status, event.traceId, event.reason, event.type,
+        event.service, event.env, event.version, ...Object.values(event.ids ?? {}), ...(event.fields ?? []).flat()].join(' ').toLowerCase()
+    }
+    if (matches.length) {
+      void message({ type: 'link-rum-events', tabId: session.tabId, origin: session.origin, matches })
+        .catch(() => { if (session === debugging) feedback(pick('部分事件 ID 未能关联。', 'Some IDs could not be linked.'), true) })
+    }
+    session.events.unshift(...batch.events.reverse())
+    session.events.sort((a, b) => b.date - a.date)
+    const removed = session.events.splice(100)
+    for (const event of removed) event.card?.remove()
+    session.lost += batch.lost + removed.length
+  }
+  if (clear || batch.events.length) renderDebugEvents()
+  // Reuse the page's intake observer. Idle sessions don't need periodic scans
+  // of the full Resource Timing buffer.
+  if (batch.intakeChanged) session.recheck = true
+  if (session.recheck && Date.now() - (lastRum?.checkedAt ?? 0) > 2000) {
+    session.recheck = false
+    void checkRum()
+  }
+  session.timer = setTimeout(() => pollDebug(session), 650)
+}
+
+byId('debug-start').addEventListener('click', async () => {
+  if (debugging || !current.enabled || current.paused || !debugActive) return
+  const session = debugging = {
+    tabId: current.tabId, origin: current.origin, owner: crypto.randomUUID(),
+    values: byId('debug-values').checked, events: [], lost: 0, version: 0
+  }
+  renderDebugStatus()
+  const result = await startDebug(session).catch(() => 'changed')
+  if (debugging !== session) {
+    if (result === 'active') void readDebug(session, 'stop').catch(() => {})
+    return
+  }
+  if (result !== 'active') return stopDebug(typeof result === 'string' ? result : 'changed')
+  session.ready = true
+  renderDebugEvents()
+  void pollDebug(session)
+})
+byId('debug-clear').addEventListener('click', () => { if (debugging?.ready) void pollDebug(debugging, true) })
+byId('debug-stop').addEventListener('click', () => stopDebug())
+debugSearch.addEventListener('input', () => renderDebugEvents())
+debugType.addEventListener('change', () => renderDebugEvents())
+window.addEventListener('pagehide', () => stopDebug())
+
+function switchMode(recall, anchor, debug = false) {
+  if (busy || snapshot || !current.enabled || (recall === recallActive && debug === debugActive)) return
+  if (!debugActive) activeView().scroll = window.scrollY
   recallActive = recall
+  debugActive = debug
   if (anchor) recallView = { ...newView(''), anchor }
   if (!recall) {
     releaseCards(recallView)
@@ -1188,20 +1437,26 @@ function switchMode(recall, anchor) {
   showSettings(false)
   feedback('')
   renderRecords()
-  const tab = byId(recall ? 'recall-tab' : 'incidents-tab')
+  const tab = byId(debug ? 'rum-debug-tab' : recall ? 'recall-tab' : 'incidents-tab')
   tab.focus({ preventScroll: true })
   // On re-entry the timeline has no rows until the worker returns its data.
   if (recall) recallView.restoreScroll = true
-  else window.scrollTo(0, liveView.scroll)
+  else window.scrollTo(0, debug ? 0 : liveView.scroll)
+  if (debug) void checkRum()
   void refresh()
 }
 
 byId('incidents-tab').addEventListener('click', () => switchMode(false))
 byId('recall-tab').addEventListener('click', () => switchMode(true))
+byId('rum-debug-tab').addEventListener('click', () => switchMode(false, null, true))
 byId('mode-tabs').addEventListener('keydown', event => {
   if (!['Home', 'End', 'ArrowLeft', 'ArrowRight'].includes(event.key)) return
   event.preventDefault()
-  switchMode(event.key === 'End' || (event.key !== 'Home' && !recallActive))
+  const tabs = [...byId('mode-tabs').children]
+  const index = tabs.indexOf(event.target)
+  const target = event.key === 'Home' ? 0 : event.key === 'End' ? tabs.length - 1 :
+    (index + (event.key === 'ArrowRight' ? 1 : -1) + tabs.length) % tabs.length
+  tabs[target].click()
 })
 byId('enable-recall').addEventListener('click', () => {
   void updateSite({
@@ -1233,11 +1488,15 @@ byId('clear-window-btn').addEventListener('click', () => {
 })
 
 function renderMode(recalling, intro) {
+  const selectedId = debugActive ? 'rum-debug-tab' : recallActive ? 'recall-tab' : 'incidents-tab'
   for (const tab of byId('mode-tabs').children) {
-    const selected = recallActive === (tab.id === 'recall-tab')
+    const selected = tab.id === selectedId
     tab.setAttribute('aria-selected', String(selected))
     tab.tabIndex = selected ? 0 : -1
   }
+  byId('rum-debug').hidden = !debugActive || !!snapshot
+  byId('records').hidden = debugActive && !snapshot
+  if (debugActive && !snapshot) return
   const liveRecall = !snapshot && recallActive
   list.hidden = recalling
   byId('recall-events').hidden = !recalling || intro
@@ -1277,6 +1536,10 @@ function renderRecords() {
   const recalling = snapshot ? !!snapshot.recall : recallActive
   const intro = !snapshot && recallActive && !state.recallEnabled
   renderMode(recalling, intro)
+  if (debugActive && !snapshot) {
+    renderDebugStatus()
+    return
+  }
   if (intro) {
     byId('filters').hidden = byId('records-heading').hidden = byId('empty').hidden = true
     return
@@ -1447,10 +1710,12 @@ function render(state) {
     return latest?.rum && latest.id !== current[key]?.[0]?.id && !matchesCurrentRum(latest.rum)
   })
   if (state.slowThresholdMs) slowThresholdMs = state.slowThresholdMs
+  if (reset || (state.paused && !current.paused)) stopDebug()
   if (reset) {
     showSettings(false)
     liveView = newView(followPage)
     recallActive = false
+    debugActive = false
   }
   if (reset || state.recallEnabled !== current.recallEnabled) {
     recallView = newView('')
@@ -1655,7 +1920,8 @@ function showView(view) {
   byId('live').hidden = view !== 'live'
   if (view === 'live') void checkRum(true)
   byId('snapshot').hidden = view !== 'snapshot'
-  byId('records').hidden = view === 'history'
+  byId('rum-debug').hidden = view !== 'live' || !debugActive
+  byId('records').hidden = view === 'history' || (view === 'live' && debugActive)
   byId('note-edit-form').hidden = true
   showSettings(false)
   settingsToggle.hidden = view !== 'live'
@@ -2068,6 +2334,7 @@ function relabelCards(view, state) {
 
 function changeLanguage(preference) {
   if (!setLanguage(preference)) return
+  renderDebugEvents(true)
   if (lastRum) renderRum(lastRum)
   feedback('')
   renderHistoryToggle()

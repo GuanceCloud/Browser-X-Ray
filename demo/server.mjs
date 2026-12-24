@@ -1,8 +1,39 @@
 import { randomBytes } from 'node:crypto'
+import { readFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 
 const port = Number(process.env.PORT || 4173)
 const traceId = '47af583f9e2f4a1bba1fbc8051537c69'
+// Optional developer fixture. Keep the SDK out of the extension, and direct
+// demo traffic exclusively to the loopback server, even on a connected laptop.
+const sdk = process.env.XRAY_RUM_SDK && readFileSync(process.env.XRAY_RUM_SDK)
+const rumDemo = sdk ? `<section class="rum">
+  <strong>Web RUM 联调</strong> · 仅本机接收
+  <p>在侧栏选择「RUM 调试」并开始调试，再操作下方的订单示例。这里只验证本地事件，不写入观测云。</p>
+  <button id="action">自定义操作</button>
+  <button id="filtered">触发 beforeSend 过滤</button>
+  <button id="long">模拟长任务</button>
+</section>
+<script src="/dataflux-rum.js"></script>
+<script>
+  const rum = window.DATAFLUX_RUM
+  rum.init({
+    applicationId: 'xray-local', datakitOrigin: location.origin, service: 'orders-web',
+    env: 'demo', version: '1.0', sessionSampleRate: 100, sessionReplaySampleRate: 0,
+    sessionReplayOnErrorSampleRate: 0, trackUserInteractions: true, compressIntakeRequests: false,
+    allowedTracingUrls: [location.origin + '/orders/'], tracingSampleRate: 100,
+    beforeSend(event) {
+      if (event.action?.target?.name === 'debug-filtered') return false
+    }
+  })
+  rum.setGlobalContext({ module: 'orders' })
+  document.querySelector('#action').onclick = () => rum.addAction('确认订单', { step: 'checkout', amount: 168 })
+  document.querySelector('#filtered').onclick = () => rum.addAction('debug-filtered')
+  document.querySelector('#long').onclick = () => {
+    const start = performance.now()
+    while (performance.now() - start < 125) {}
+  }
+</script>` : ''
 const html = `<!doctype html>
 <html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width">
 <title>Browser X-Ray 本地测试</title>
@@ -13,9 +44,11 @@ const html = `<!doctype html>
   summary { cursor: pointer; }
   label { display: block; margin: .5rem 0; }
   select, input { font: inherit; padding: .3rem; }
+  .rum { padding: 1rem; background: #f1f3ff; border: 1px solid #d0d6ff; border-radius: 12px; color: #283579; }
 </style>
 <main><h1>Browser X-Ray 本地测试</h1>
-<p>在扩展侧栏启用本站采集，关闭侧栏，然后点击下面的按钮。重新打开侧栏查看记录。</p>
+${rumDemo}
+${sdk ? '' : '<p>在扩展侧栏启用本站采集，关闭侧栏，然后点击下面的按钮。重新打开侧栏查看记录。</p>'}
 <details>
   <summary>筛选</summary>
   <label>时间范围 <select id="range"><option>今天</option><option>最近 7 天</option></select></label>
@@ -84,6 +117,15 @@ const html = `<!doctype html>
 
 const server = createServer((req, res) => {
   res.setHeader('Cache-Control', 'no-store')
+  if (sdk && req.url === '/dataflux-rum.js') {
+    res.writeHead(200, { 'Content-Type': 'application/javascript' })
+    return res.end(sdk)
+  }
+  if (sdk && req.url.startsWith('/v1/')) {
+    req.resume()
+    res.writeHead(200, { 'Content-Type': 'application/json' })
+    return res.end('{}')
+  }
   if ((req.method === 'POST' && req.url === '/orders/search?limit=20') ||
       (req.method === 'GET' && req.url === '/orders/summary')) {
     const data = req.url === '/orders/summary'

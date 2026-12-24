@@ -38,6 +38,7 @@
       if (data.rum) {
         const { appId, sessionId, viewId, actionId, site } = data.rum
         captured.rum = { appId, sessionId, viewId, actionId, site }
+        if (typeof data.debugKey === 'string' && data.debugKey.length <= 47) captured.debugKey = data.debugKey
       }
       if (['异常对象 traceId', '异常对象 trace_id'].includes(data.traceSource) &&
           typeof data.traceId === 'string' && /^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,127}$/.test(data.traceId)) {

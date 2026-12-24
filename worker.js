@@ -1,8 +1,8 @@
-import { appendRecall, listRecall, clearRecall, expireRecall } from './recall.js'
+import { appendRecall, listRecall, clearRecall, expireRecall, linkRecall } from './recall.js'
 import { saveEvents } from './session.js'
 import { registerNetwork, isSlowRequest, SLOW_REQUEST_MS, SLOW_THRESHOLDS } from './network.js'
 import { configureResponses, readResponse, requestPageContext, redactText } from './responses.js'
-import { rumIds, rumViewKey } from './rum.js'
+import { attachRumId, rumContext, rumIds, rumViewKey, validDebugKey } from './rum.js'
 import { saveSnapshot, listSnapshots, getSnapshot, deleteSnapshot, expireSnapshots, updateSnapshotNote } from './snapshots.js'
 import { restoreTrails, rememberStep, trailAt, forgetTrails, expireTrails } from './trails.js'
 
@@ -187,6 +187,35 @@ function incidentRecord(event) {
   return record
 }
 
+// SDK delivery can precede the browser's completion callback (notably when
+// reading a response preview). Keep only IDs briefly, never a debug payload.
+const pendingLinks = new Map()
+async function linkRumEvents(tabId, origin, batch) {
+  if (!Array.isArray(batch) || batch.length > 100) return
+  const matches = new Map()
+  for (const item of batch) {
+    if (!validDebugKey(item?.key)) continue
+    const ids = rumIds(item.ids)
+    if (ids?.resourceId || ids?.errorId) matches.set(item.key, ids)
+  }
+  if (!matches.size) return
+  const key = tabPrefix + tabId
+  const storage = chrome.storage.session
+  const events = (await storage.get(key))[key] ?? []
+  let changed = false
+  for (const event of events) {
+    if (event.origin === origin && attachRumId(event, matches.get(event.debugKey))) changed = true
+  }
+  // Adding optional metadata must never evict an incident to make space.
+  if (changed) await storage.set({ [key]: events })
+  if (recallSites[origin]) await linkRecall(tabId, origin, matches, attachRumId)
+  for (const [token, ids] of matches) {
+    pendingLinks.set(token, { tabId, origin, ids })
+    if (pendingLinks.size > 128) pendingLinks.delete(pendingLinks.keys().next().value)
+  }
+  setTimeout(() => { for (const token of matches.keys()) pendingLinks.delete(token) }, 5000)
+}
+
 async function appendEvent(tabId, event, origin, { recall = false, incident = true } = {}) {
   await serialize(async () => {
     if (!Object.hasOwn(sites, origin)) return
@@ -200,6 +229,10 @@ async function appendEvent(tabId, event, origin, { recall = false, incident = tr
     if (!await chrome.tabs.get(tabId).catch(() => null)) return
     const { trail: pinned, ...data } = event
     const record = { ...data, origin, id: crypto.randomUUID() }
+    if (record.debugKey) {
+      const link = pendingLinks.get(record.debugKey)
+      if (link?.tabId === tabId && link.origin === origin) attachRumId(record, link.ids)
+    }
     const failed = event.kind === 'error' || (event.networkError
       ? event.networkError !== 'net::ERR_ABORTED' : event.status >= 400)
     if ((failed || recall) && tracing(tabId, origin) && at >= trailSites[origin]) {
@@ -429,6 +462,8 @@ async function panelMessage(message) {
     if (message.enabled && message.trailEnabled === true) await setTrail(origin, true)
   } else if (!enabled) {
     throw new Error('请先启用当前站点的采集。')
+  } else if (message.type === 'link-rum-events') {
+    if (!control.paused) await linkRumEvents(tab.id, origin, message.matches)
   } else if (message.type === 'rum-traffic') {
     const check = traceChecks.get(tab.id)
     const observed = !control.paused && check?.origin === origin && check.documentId === message.documentId &&
@@ -539,10 +574,11 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
         typeof e.message !== 'string' || typeof e.stack !== 'string') return
     const tagged = ['异常对象 traceId', '异常对象 trace_id'].includes(e.traceSource) &&
       typeof e.traceId === 'string' && /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(e.traceId)
-    const rum = rumIds(e.rum)
+    const rum = rumContext(e.rum)
     result = appendEvent(sender.tab.id, {
       ...pageContext(siteOf(message.pageUrl) === origin ? message.pageUrl : sender.url),
       ...(rum && { rum }),
+      ...(rum && validDebugKey(e.debugKey) && { debugKey: e.debugKey }),
       kind: 'error', timestamp: e.timestamp, errorType: e.errorType,
       message: redactText(e.message.slice(0, 1000)), stack: redactText(e.stack.slice(0, 8000)),
       ...(tagged && { traceId: e.traceId, traceSource: e.traceSource })

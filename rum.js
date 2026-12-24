@@ -1,10 +1,39 @@
 // Page code and bridge messages are untrusted. Never spread an SDK context
 // into an event: it can also contain URLs, query parameters and referrers.
 const valid = id => typeof id === 'string' && /^[a-zA-Z0-9_][a-zA-Z0-9._:-]{0,127}$/.test(id)
-export function rumIds(value) {
+export function rumContext(value) {
   if (!valid(value?.appId) || !valid(value.sessionId) || !valid(value.viewId)) return
   const { appId, sessionId, viewId, actionId, site } = value
   return { appId, sessionId, viewId, ...(valid(actionId) && { actionId }), ...(publicConsoles.has(site) && { site }) }
+}
+
+// A plain getInternalContext() never identifies a resource or an error.
+// Accept event IDs only from a debug projection, or a previously linked record.
+export function rumIds(value) {
+  const ids = rumContext(value)
+  if (!ids) return
+  for (const key of ['resourceId', 'errorId', 'longTaskId']) {
+    if (valid(value[key])) ids[key] = value[key]
+  }
+  if (ids.resourceId && valid(value.traceId)) ids.traceId = value.traceId
+  return ids
+}
+
+export function validDebugKey(value) {
+  return typeof value === 'string' && /^[a-f0-9-]{36}\.\d{1,10}$/.test(value)
+}
+
+export function attachRumId(record, match) {
+  if (!match || !record.rum || rumViewKey(record.rum) !== rumViewKey(match) ||
+      (match.site && record.rum.site && match.site !== record.rum.site)) return false
+  const field = record.kind === 'request' ? 'resourceId' : 'errorId'
+  if (!match[field] || record.rum[field]) return false
+  record.rum[field] = match[field]
+  if (field === 'resourceId' && match.traceId) record.rum.traceId = match.traceId
+  if (match.actionId) record.rum.actionId = match.actionId
+  if (match.site) record.rum.site = match.site
+  delete record.debugKey
+  return true
 }
 
 // A SPA can change views, sessions or apps without replacing the document.
@@ -47,7 +76,12 @@ export function validWorkspace(value) {
   return typeof value === 'string' && /^wksp_[a-zA-Z0-9]{1,123}$/.test(value)
 }
 
-export function guanceLink(site, workspace, context, timestamp, target = 'session') {
+function queryFor(field, id) {
+  const filter = field + ':' + id.replaceAll(':', '\\:')
+  return 'b64-' + btoa(filter).replaceAll('+', '-').replaceAll('/', '_').replace(/=+$/, '')
+}
+
+export function guanceLink(site, workspace, context, timestamp, target = 'session', traceId) {
   const origin = consoleOrigin(site)
   if (!origin) return
   const url = new URL(origin)
@@ -58,6 +92,16 @@ export function guanceLink(site, workspace, context, timestamp, target = 'sessio
   if (!ids || !Number.isFinite(timestamp)) return url.href
   const at = Math.floor(timestamp)
   const scope = { w: workspace, workspaceUUID: workspace }
+  if (target === 'trace') {
+    const id = ids.traceId || traceId
+    if (!valid(id) || /^0+$/.test(id)) return
+    url.pathname = '/tracing/link/all'
+    url.search = new URLSearchParams({
+      ...scope, classic: 'tracing', time: [Math.max(0, at - 300_000), at + 300_000].join(','),
+      query: queryFor('trace_id', id)
+    })
+    return url.href
+  }
   if (target === 'replay') {
     url.pathname = '/rum/sessionReplay'
     url.search = new URLSearchParams({
@@ -68,18 +112,19 @@ export function guanceLink(site, workspace, context, timestamp, target = 'sessio
   }
   if (!['session', 'view', 'action', 'resource', 'error', 'long_task'].includes(target)) return
   if (target === 'action' && !ids.actionId) return
-  // The SDK exposes no Guance document ID. Search near the event, scoped to
-  // its View. The View and Session may themselves have started hours earlier.
+  // A RUM event ID is a searchable field, not the backend's __docid.
+  // Older SDKs and ambiguous matches keep the View-scoped time window.
   const [field, id] = target === 'session' ? ['session_id', ids.sessionId] :
-    target === 'action' ? ['action_id', ids.actionId] : ['view_id', ids.viewId]
-  const filter = field + ':' + id.replaceAll(':', '\\:')
+    target === 'action' ? ['action_id', ids.actionId] :
+    target === 'resource' && ids.resourceId ? ['resource_id', ids.resourceId] :
+    target === 'error' && ids.errorId ? ['error_id', ids.errorId] :
+    target === 'long_task' && ids.longTaskId ? ['long_task_id', ids.longTaskId] : ['view_id', ids.viewId]
   const before = target === 'session' || target === 'view' ? 4 * 3600_000 : 60_000
-  const query = 'b64-' + btoa(filter).replaceAll('+', '-').replaceAll('/', '_').replace(/=+$/, '')
   url.pathname = '/rum/viewer'
   url.search = new URLSearchParams({
     ...scope, appIds: ids.appId,
     rumType: 'web', viewer_source: target, source: target, lak: 'Rum',
-    time: [Math.max(0, at - before), at + 60_000].join(','), query
+    time: [Math.max(0, at - before), at + 60_000].join(','), query: queryFor(field, id)
   })
   return url.href
 }
@@ -133,7 +178,7 @@ export async function diagnoseRum(tabId, origin) {
     const data = frame?.result
     if (data?.status === 'absent' || data?.status === 'pending') return { status: data.status }
     if (data?.status === 'detected') {
-      const ids = rumIds(data.ids)
+      const ids = rumContext(data.ids)
       // The live check uses the intakes found in this scan, never a site
       // suggested by page code or by an earlier request.
       if (ids) delete ids.site
