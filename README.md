@@ -4,6 +4,8 @@
 
 Browser X-Ray 是一个独立的 Chrome / Edge 侧栏扩展。遇到报错或卡顿时，可以查看失败请求、响应正文、Trace ID、JS 错误栈和出错前的操作，复制摘要或把现场保存在本机。提前开启「请求回溯」，即使没打开开发者工具，也能查看成功请求发了什么、返回了什么。无需接入 Web RUM、修改网站代码或登录观测平台。
 
+[升级已有插件](#升级已有插件) · [第一次排查](#第一次排查) · [配置 Browser SDK](#配置-browser-sdk) · [实时调试 Web RUM](#实时调试-web-rum)
+
 ## 安装
 
 适用于桌面版 Chrome 116 及以上，以及支持扩展侧栏的 Microsoft Edge。
@@ -15,9 +17,14 @@ Browser X-Ray 是一个独立的 Chrome / Edge 侧栏扩展。遇到报错或卡
 
 遇到安装问题，可查看 [Chrome 安装说明](https://developer.chrome.com/docs/extensions/get-started/tutorial/hello-world#load-unpacked) 或 [Edge 安装说明](https://learn.microsoft.com/zh-cn/microsoft-edge/extensions/getting-started/extension-sideloading)。
 
-**更新前先保存需要的现场。** 下载新版本，将文件更新到原安装目录，再到扩展管理页点击 Browser X-Ray 的「重新加载」。重载会清空临时记录，手动保存的现场仍按原有效期保留。
+### 升级已有插件
 
-如果更新后无法开启请求回溯，请查看[「无效的采集操作」排查步骤](#无效的采集操作)。
+1. **先保存现场。** 重载扩展会清空所有标签页的临时记录、请求回溯和正在查看的调试列表。已保存的现场保留原有效期。
+2. 在 `chrome://extensions` 或 `edge://extensions` 打开开发者模式，找到 **Browser X-Ray**，查看当前版本和「详细信息」里的加载路径。无需卸载或另装一份。
+3. 以升级到 [v0.10.0](https://github.com/GuanceCloud/Browser-X-Ray/releases/download/v0.10.0/Browser-X-Ray.zip) 为例，将压缩包中的文件复制到**原目录**，覆盖同名文件。确认原目录下的 `manifest.json` 显示 `"version": "0.10.0"`。直接从源码加载且已更新到该版本时，跳过这一步。
+4. 点击扩展卡片上的 **重新加载**（↻），确认卡片显示 **0.10.0**。刷新已打开的业务页面，重新打开侧栏，启用本站采集后应能看到 **RUM 调试** 标签。只刷新业务页面不会更新扩展后台。
+
+如果仍提示[「无效的采集操作」](#无效的采集操作)，请核对重新加载的目录和版本。插件升级不会替业务网站升级 SDK。
 
 ## 切换界面语言
 
@@ -59,15 +66,86 @@ Browser X-Ray 是一个独立的 Chrome / Edge 侧栏扩展。遇到报错或卡
 
 ## 关联观测云 Web RUM
 
-1. 点击「启用本站采集」。如果当前页面的观测云 SDK 通过 `window.DATAFLUX_RUM.getInternalContext()` 提供了应用、会话和页面 ID，侧栏的「Web RUM 接入自检」会显示「已关联」。没有检测到 SDK 时，仍可独立采集，在设置的「本站采集」中可重新检测。
+### 配置 Browser SDK
+
+**只在本机排查问题，无需 SDK。** 要关联观测云，由业务网站接入 Web RUM。网站已经接入时，先做下方的[接入检查](#检查页面上的-sdk)，不必重复初始化、添加插件专用参数或在插件中填写上报 Token。
+
+| 排查目标 | 业务网站需要做什么 | 在插件中操作 |
+| --- | --- | --- |
+| 查看错误栈、请求体、响应、已有 Trace ID 和操作轨迹 | 无需改代码 | 启用本站采集。成功请求需提前开启「请求回溯」，操作轨迹单独开启。 |
+| 关联观测云会话和页面 | 顶层页面的 `window.DATAFLUX_RUM.getInternalContext()` 能返回应用、会话和页面 ID | 在「Web RUM 接入自检」确认「已关联」。[填写工作空间 ID](#从业务网站打开观测云)后可打开对应查询，留空只打开站点首页。 |
+| 实时查看 SDK 事件，定位单条请求或错误 | 使用支持实时调试接口的 Browser SDK | 在复现前点击「RUM 调试」→「开始调试」，保持侧栏打开。 |
+
+**版本提示**　v0.10.0 是插件版本，安装包不含 SDK。npm 已发布的 `@cloudcare/browser-rum` 和 `@cloudcare/browser-rum-slim` 3.3.27 可关联会话和页面，尚不支持实时调试。没有配置项能为旧版补上这个接口。请按下方步骤检查网站实际加载的构建。
+
+<details>
+<summary>网站首次接入 Web RUM，查看 npm、CDN 和自建 DataKit 的配置</summary>
+
+在观测云的 Web 应用接入页获取应用 ID 和上报配置。以下为**测试环境**的 npm 示例。运行 `npm install @cloudcare/browser-rum`，在浏览器入口文件中用该应用的真实配置替换占位符。每个页面只初始化一次。
+
+```js
+import { datafluxRum } from '@cloudcare/browser-rum'
+
+const rumConfig = {
+  applicationId: '<APPLICATION_ID>',
+  site: '<PUBLIC_DATAWAY_URL>',
+  clientToken: '<RUM_CLIENT_TOKEN>',
+  service: 'orders-web',
+  env: 'test',
+  version: '1.0.0',
+  sessionSampleRate: 100,
+  sessionReplaySampleRate: 0,
+  trackUserInteractions: true
+}
+
+datafluxRum.init(rumConfig)
+```
+
+- **公网 DataWay** 使用 `site` 和 `clientToken`。这里的 `site` 是上报地址。插件「设置观测云站点」填写的是 HTTPS 控制台地址。工作空间 ID（`wksp_…`）只在插件里选填，不能代替 `applicationId`。
+- **自建 DataKit** 保留 `applicationId`，删除 `site` 和 `clientToken` 两项，改用 `datakitOrigin: 'https://datakit.example.com'`。使用浏览器能访问的实际地址，确保已启用 RUM 采集。
+- **CDN 接入** 与 npm 任选其一。使用控制台提供的加载脚本，保留上面的 `rumConfig`，去掉 `import`，将最后一行替换为 `window.DATAFLUX_RUM.onReady(() => window.DATAFLUX_RUM.init(rumConfig))`。官方浏览器入口会注册 `window.DATAFLUX_RUM`，无需额外挂载。仅在 iframe 内接入时，插件无法从顶层页面读取该实例。
+- **采样和操作**　示例中的 `service`、`env` 和 `version` 描述业务应用。示例全量采样并关闭回放，生产环境请沿用原采样和隐私策略。`trackUserInteractions: true` 让 SDK 自动采集点击，插件自己的操作轨迹可独立使用。实时调试无需开启回放。插件会管理订阅，业务代码无需调用 `addDebugSession` 或 `clearDebugSession`。
+- **可选的 APM 关联** 需要 SDK 注入追踪头时，在原配置中用 `allowedTracingUrls` 指定需要追踪的业务接口，按后端协议配置 `traceType`。跨域接口需允许对应请求头，后端需向目标空间上报链路。仅查看 RUM 事件无需配置这两项。
+
+更多接入方式见[观测云 Web 应用接入文档](https://docs.guance.com/real-user-monitoring/web/app-access/)。
+
+</details>
+
+### 检查页面上的 SDK
+
+在业务页面点击「启用本站采集」，执行一次查询，打开「Web RUM 接入自检」→「重新检测」。若侧栏顶部没有自检入口，请到「站点设置」→「本站采集」中查找。**「已关联」只说明能读取关联 ID。** 要验证实时调试，请点击「RUM 调试」→「开始调试」，再触发一次 Fetch 或 XHR，查看是否有新的 Resource 事件。
+
+如需排查，开发者可在业务页面的顶层控制台执行以下只读检查。结果不打印 ID、上报地址或 Token。
+
+```js
+(() => {
+  const sdk = window.DATAFLUX_RUM
+  const ctx = sdk?.getInternalContext?.()
+  return {
+    sdkFound: !!sdk,
+    hasIds: !!(ctx?.application?.id && ctx?.session?.id && ctx?.view?.id),
+    debugSession: sdk?.getDebugSession?.()
+  }
+})()
+```
+
+| 检查结果 | 下一步 |
+| --- | --- |
+| `sdkFound: false` | 确认顶层页面已加载 SDK。异步加载完成后重新检测。 |
+| `hasIds: false` | 检查初始化是否成功、当前会话是否命中采样。使用 `trackViewsManually: true` 时，确认网站已调用 `startView()`。 |
+| `debugSession: false` | SDK 已就绪且空闲，可以开始调试。 |
+| `debugSession: true` | 当前页面已有调试会话。若另一侧栏或工具正在使用，请先在那里停止调试。 |
+| `debugSession: undefined` | 等初始化完成后重试。若已关联仍返回该值，请升级网站实际加载的 SDK 并刷新业务页面。仅有同名方法也可能是旧版占位接口。 |
+
+### 查看记录中的关联信息
+
+1. 看到「已关联」后，回到业务页面复现问题。关联 ID 只会随新记录采集，插件无法为之前的请求补录上下文。
 2. 在「现场记录」或「请求回溯」中展开一条记录，点开 **Web RUM**。Fetch 和 XHR 保留请求发出时的 ID，JS 异常和未处理的 Promise 拒绝保留异常发生时的 ID。即使请求返回前切换了页面，仍可查到原来的 View ID。只有 SDK 提供且能确定归属时才显示 Action ID。插件的操作轨迹可单独开启。
 3. 点击 ID 旁的图标单独复制，或点「复制关联信息」一次复制全部 ID。把 Session ID 粘贴到搜索框，选「全部页面」，即可查看当前列表中属于同一会话的记录。保存或导出时按需勾选「附带 Web RUM ID」。复制现场摘要不会自动带上这些 ID。
 
 ### 实时调试 Web RUM
 
-**先确认 SDK 是否支持。** v0.10.0 的安装包只包含扩展。业务网站需要单独升级 Browser SDK。页面初始化后，`window.DATAFLUX_RUM?.getDebugSession?.()` 返回 `false` 表示可以开始调试，返回 `true` 表示已有调试会话。返回 `undefined` 表示 SDK 尚未就绪或缺少此能力，此时仍可使用独立采集。
-
-1. 在业务页面启用本站采集，打开 **RUM 调试**，点击 **开始调试**。支持该接口的完整版、DOM 版和 Slim 版均可使用。旧版 SDK 仍可使用接入自检和页面范围查询。
+1. [确认 SDK 支持实时调试](#检查页面上的-sdk)后，启用本站采集，打开 **RUM 调试**，点击 **开始调试**。支持该接口的完整版、DOM 版和 Slim 版均可使用。
 2. 保持侧栏打开，执行一次业务操作，例如保存订单。列表按事件发生时间倒序显示 **View、Action、Resource、Error、Long Task**。可以按类型筛选，输入接口路径、操作名、自定义属性或 ID 搜索。SDK 可能多次更新同一个 View。
 3. 展开事件，查看服务、环境、版本、会话采样、关联 ID 及可用的状态码和耗时。默认只显示筛选后的自定义属性名。需要值时，在开始前勾选 **预览自定义属性值**。最多预览 12 项简单值，字符串截取前 100 个字符，跳过常见敏感字段和嵌套值。预览仍可能包含业务信息。
 4. 选择 **已过滤**，查看 SDK 明确报告的 `beforeSend` 过滤、限流或会话未采集。只显示事件类型、时间和原因。未开启的采集项、调试开始前已经处理完的事件，以及未进入 SDK 组装流程的请求不会出现在列表中。

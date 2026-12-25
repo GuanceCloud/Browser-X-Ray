@@ -4,6 +4,8 @@
 
 Browser X-Ray is a standalone side panel for Chrome and Edge. When a page fails or slows down, inspect requests, response bodies, Trace IDs, JavaScript stack traces, and the actions leading up to the error. Copy a summary or save a snapshot locally. With request history enabled, you can check what a successful call sent and received even if DevTools was closed. You can use it without Web RUM, changes to your site, or an observability account.
 
+[Update an existing installation](#update-an-existing-installation) · [Investigate your first error](#investigate-your-first-error) · [Configure the Browser SDK](#configure-the-browser-sdk) · [Debug Web RUM in real time](#debug-web-rum-in-real-time)
+
 ## Install and update
 
 Use desktop Chrome 116 or later, or a version of Microsoft Edge that supports extension side panels.
@@ -15,9 +17,14 @@ Use desktop Chrome 116 or later, or a version of Microsoft Edge that supports ex
 
 For browser-specific instructions, see the [Chrome installation guide](https://developer.chrome.com/docs/extensions/get-started/tutorial/hello-world#load-unpacked) or the [Edge installation guide](https://learn.microsoft.com/en-us/microsoft-edge/extensions/getting-started/extension-sideloading).
 
-**Save any records you need before updating.** Extract the new release into the original installation folder, then click **Reload** on the Browser X-Ray card in the extensions manager. Reloading clears live records. Saved snapshots keep their original expiration dates.
+### Update an existing installation
 
-If you can't enable request history after an update, see [Troubleshoot “Invalid capture action”](#invalid-capture-action).
+1. **Save any snapshots you need.** Reloading the extension clears live records and request history across all tabs, along with the active debug list. Saved snapshots keep their original expiration dates.
+2. Open `chrome://extensions` or `edge://extensions` and turn on Developer mode. Find **Browser X-Ray**, check its version and look under **Details** for the folder it loads from. Keep the existing installation.
+3. For example, to update to [v0.10.0](https://github.com/GuanceCloud/Browser-X-Ray/releases/download/v0.10.0/Browser-X-Ray.zip), copy the extracted files into **that same folder**, replacing matching files. Check that `manifest.json` there contains `"version": "0.10.0"`. Skip this step if you load from source and the folder is already up to date.
+4. Click **Reload** (↻) on the extension card and confirm it shows **0.10.0**. Refresh any open tabs for the website, reopen the panel and enable capture for the site. You should see the **RUM debug** tab. Refreshing the website alone leaves the extension's background process unchanged.
+
+If you still see [“Invalid capture action”](#invalid-capture-action), check the folder and version you reloaded. Updating the extension leaves the website's SDK unchanged.
 
 ## Choose a language
 
@@ -59,15 +66,86 @@ If you see this message after clicking **Enable request history for this site**,
 
 ## Link records to Guance Web RUM
 
-1. Click **Enable for this site**. **Web RUM check** shows **Linked** when the Guance SDK exposes application, session, and view IDs through `window.DATAFLUX_RUM.getInternalContext()`. If the SDK is missing, local capture still works. Open **Site settings → Capture on this site** to check again.
+### Configure the Browser SDK
+
+**Local troubleshooting works without an SDK.** For Guance integration, the website runs Web RUM. If your site already uses it, [check the SDK on the page](#check-the-sdk-on-the-page) first. Keep your existing initialization. The extension requires no special SDK flag or intake token.
+
+| Goal | What the site needs | What to do in Browser X-Ray |
+| --- | --- | --- |
+| Inspect errors, request and response bodies, existing Trace IDs and recent actions | No code changes | Enable capture for the site. Turn on **Request history** before a successful call. Enable recent actions separately. |
+| Link to a Guance session and view | The top-level page's `window.DATAFLUX_RUM.getInternalContext()` provides application, session and view IDs | Look for **Linked** in **Web RUM check**. [Set a workspace ID](#open-guance-from-your-website) for filtered searches. Leave it blank to open the console home page. |
+| Inspect live SDK events and locate individual requests or errors | A Browser SDK build with the live debug API | Select **RUM debug → Start debugging** before reproducing the issue. Keep the side panel open. |
+
+**Version compatibility**　v0.10.0 is the extension version. The ZIP does not include the SDK. The published npm packages `@cloudcare/browser-rum` and `@cloudcare/browser-rum-slim` 3.3.27 support session and view links but lack live debugging. A configuration flag cannot add the missing functionality. Use the check below to verify the build running on the site.
+
+<details>
+<summary>Set up Web RUM for the first time with npm, a CDN or a private DataKit</summary>
+
+Get the application ID and intake settings from the Web application's setup page in Guance. This npm example is for a **test environment**. Run `npm install @cloudcare/browser-rum`, replace the placeholders and initialize the SDK once in the site's browser entry point.
+
+```js
+import { datafluxRum } from '@cloudcare/browser-rum'
+
+const rumConfig = {
+  applicationId: '<APPLICATION_ID>',
+  site: '<PUBLIC_DATAWAY_URL>',
+  clientToken: '<RUM_CLIENT_TOKEN>',
+  service: 'orders-web',
+  env: 'test',
+  version: '1.0.0',
+  sessionSampleRate: 100,
+  sessionReplaySampleRate: 0,
+  trackUserInteractions: true
+}
+
+datafluxRum.init(rumConfig)
+```
+
+- **Public DataWay** uses both `site` and `clientToken`. The SDK's `site` is the intake URL. **Set Guance site** in the extension takes the HTTPS console URL. The optional workspace ID (`wksp_…`) belongs in the extension. Keep the Web application's own ID in `applicationId`.
+- **Private DataKit** uses the same `applicationId`. Remove both `site` and `clientToken` and use `datakitOrigin: 'https://datakit.example.com'` with your actual endpoint. Check that the browser can reach it and the RUM collector is enabled.
+- **CDN integration** is an alternative to npm. Use the loader provided by Guance. Keep `rumConfig`, remove the import and replace the last line with `window.DATAFLUX_RUM.onReady(() => window.DATAFLUX_RUM.init(rumConfig))`. The official browser entry exposes `window.DATAFLUX_RUM` automatically. The extension cannot read an instance confined to an iframe from the top-level page.
+- **Sampling and actions**　The `service`, `env` and `version` fields describe your app. The example samples every test session with replay off. Keep your production sampling and privacy settings. `trackUserInteractions: true` enables automatic click capture in the SDK. The extension tracks recent actions independently and manages its own subscription. Live debugging works without replay or calls to `addDebugSession` and `clearDebugSession` in your app.
+- **Optional APM correlation** uses `allowedTracingUrls` to limit SDK trace headers to the intended APIs. Choose a `traceType` your backend supports. Cross-origin APIs must accept the headers, and your backend must send traces to the target workspace. You can inspect RUM events without configuring tracing.
+
+For more options, see the [Guance Web application integration guide](https://docs.guance.com/en/real-user-monitoring/web/app-access/).
+
+</details>
+
+### Check the SDK on the page
+
+Click **Enable for this site** and perform a search on the website. Select **Web RUM check → Check again**. If the check is missing at the top of the panel, open **Site settings → Capture on this site**. **Linked confirms that the IDs are available.** To test live debugging, select **RUM debug → Start debugging**, trigger a new Fetch or XHR request and look for a new Resource event.
+
+For troubleshooting, developers can run this read-only check in the top-level page's console. It omits IDs, intake URLs and tokens.
+
+```js
+(() => {
+  const sdk = window.DATAFLUX_RUM
+  const ctx = sdk?.getInternalContext?.()
+  return {
+    sdkFound: !!sdk,
+    hasIds: !!(ctx?.application?.id && ctx?.session?.id && ctx?.view?.id),
+    debugSession: sdk?.getDebugSession?.()
+  }
+})()
+```
+
+| Result | Next step |
+| --- | --- |
+| `sdkFound: false` | Check that the SDK loads in the top-level page. Check again after asynchronous loading finishes. |
+| `hasIds: false` | Check initialization and whether the session was sampled. With `trackViewsManually: true`, confirm the site has called `startView()`. |
+| `debugSession: false` | The SDK is ready. Start debugging. |
+| `debugSession: true` | A debugger is attached to this page. Stop the active session in the other panel or tool first if needed. |
+| `debugSession: undefined` | Wait for initialization and retry. If the page is already linked, upgrade the SDK the site actually loads and refresh the page. Older SDKs can expose placeholder methods with the same names. |
+
+### Inspect linked records
+
+1. Once the check shows **Linked**, reproduce the issue on the site. New records capture the available context. The extension cannot recover the original context for earlier requests.
 2. Expand a record in **Records** or **Request history**, then open **Web RUM**. Fetch and XHR records retain the IDs from the start of the request, even if the page changes before the response arrives. JavaScript errors and unhandled Promise rejections use the context at the time of the error. An Action ID appears only when the SDK provides one and the match is unambiguous. The extension’s recent actions feature works independently.
 3. Copy one ID using its icon or click **Copy Web RUM IDs** to copy all of them. To find records from the same session in the current list, select **All pages** and paste the Session ID into search. Select **Include Web RUM IDs** when saving or exporting if needed. **Copy summary** omits these fields.
 
 ### Debug Web RUM in real time
 
-**Check SDK support first.** The v0.10.0 download contains only the extension. The website must upgrade its Browser SDK separately. Once initialized, `window.DATAFLUX_RUM?.getDebugSession?.()` returns `false` when ready to debug or `true` when a debugger is already attached. If it returns `undefined`, the SDK is still starting or lacks the feature. Independent capture remains available.
-
-1. Enable capture for the business site, open **RUM debug** and click **Start debugging**. This works with Full, DOM and Slim builds that expose the live debug API. Older SDKs still support checks and view-based searches.
+1. [Check SDK support](#check-the-sdk-on-the-page), enable capture for the site, open **RUM debug** and click **Start debugging**. Full, DOM and Slim builds with the live debug API all work.
 2. Keep the panel open and perform an action such as saving an order. The panel shows **View, Action, Resource, Error and Long Task** events with the newest timestamps first. Filter by type or search by path, action name, custom attribute or ID. The SDK may update the same View more than once.
 3. Expand an event to see its service, environment, version, session sampling, IDs, and any available status and duration. By default only filtered custom attribute names appear. Select **Preview custom attribute values** before starting to see up to 12 simple values. Strings are limited to 100 characters. Nested values and common sensitive fields are excluded. Previews can still contain business data.
 4. Select **Filtered** to see events that the SDK reports as rejected by `beforeSend`, rate limited or outside a tracked session. These rows show only type, time and reason. Disabled collectors, events processed before debugging and requests that never reach SDK event assembly do not appear.
