@@ -153,16 +153,132 @@ test('RUM debug is opt-in, document-bound and temporary', async t => {
   await panel.click('#pause-capture')
   await panel.click('#debug-start')
   await app.waitForFunction(() => !!window.listener)
+  await app.evaluate(() => window.emit({ type: 'action', name: 'Search', actionId: 'search-id' }))
+  await panel.selectOption('#debug-type', 'action')
+  await panel.fill('#debug-search', 'search-id')
+  const search = panel.locator('.debug-event[data-type=action]')
+  await search.locator('summary').click()
+  const jump = search.locator('.guance-link[data-target=action]')
+  const href = await jump.getAttribute('href')
+  const [viewer] = await Promise.all([context.waitForEvent('page'), jump.click()])
+  await viewer.waitForURL(href)
+  await viewer.bringToFront()
+  await panel.locator('#site').filter({ hasText: new URL(site).host }).waitFor()
+  await app.waitForFunction(() => !window.listener)
+  assert.equal(await panel.locator('#debug-events > *').count(), 0)
+  assert.equal(await panel.inputValue('#debug-search'), '')
+  assert.equal(await panel.inputValue('#debug-type'), '')
+  await worker.evaluate(() => chrome.storage.local.set({ language: 'zh' }))
+  await app.bringToFront()
+  await jump.filter({ hasText: '操作' }).waitFor()
+  assert.equal(await jump.getAttribute('href'), href)
+  assert.equal(await panel.inputValue('#debug-search'), 'search-id')
+  assert.equal(await panel.inputValue('#debug-type'), 'action')
+  assert.equal(await panel.locator('#rum-debug-tab').getAttribute('aria-selected'), 'true')
+  await app.evaluate(() => window.emit({ type: 'resource', name: '/returned', id: 'returned' }))
+  await panel.locator('#debug-count').filter({ hasText: '已采集 2' }).waitFor()
+  assert.equal(await panel.locator('#debug-events > *').count(), 1)
+  await panel.fill('#debug-search', '')
+  await panel.selectOption('#debug-type', '')
+  await panel.locator('.debug-event').filter({ hasText: '/returned' }).waitFor()
+  assert.doesNotMatch(JSON.stringify(await worker.evaluate(() => chrome.storage.session.get(null))), /search-id|returned/)
   const other = await context.newPage()
   await other.goto('https://another.test/')
   await app.waitForFunction(() => !window.listener)
   assert.equal(await panel.locator('#debug-events > *').count(), 0)
   await app.bringToFront()
-  await panel.click('#rum-debug-tab')
-  await panel.click('#debug-start')
+  await jump.waitFor()
   await app.waitForFunction(() => !!window.listener)
   await panel.close()
   await app.waitForFunction(() => !window.listener, null, { timeout: 9000 })
+})
+
+function mockSdk() {
+  window.DATAFLUX_RUM = {
+    getInternalContext: () => ({ application: { id: 'shop' }, session: { id: 'same' }, view: { id: 'orders' } }),
+    getDebugSession: () => !!window.listener,
+    addDebugSession: fn => { window.listener = fn; return true },
+    clearDebugSession: fn => { if (window.listener === fn) window.listener = undefined }
+  }
+  window.emit = name => window.listener?.({
+    type: 'action', date: Date.now(), name, appId: 'shop', sessionId: 'same', viewId: 'orders', actionId: name
+  })
+}
+
+test('same-URL tabs keep separate lists and a replaced document cannot inherit debugging', async t => {
+  const { app, panel, context } = await open(t, page => page.evaluate(mockSdk))
+  await panel.click('#rum-debug-tab')
+  await panel.click('#debug-start')
+  await panel.locator('#debug-live').waitFor()
+  await app.evaluate(() => window.emit('first-tab'))
+  // Switch before the SDK micro-batch has necessarily reached the panel.
+  const second = await context.newPage()
+  await second.addInitScript(mockSdk)
+  await second.goto(app.url())
+  await app.waitForFunction(() => !window.listener)
+  await panel.locator('#site').filter({ hasText: 'shop.test' }).waitFor()
+  await panel.click('#rum-debug-tab')
+  await panel.locator('#debug-intro').waitFor()
+  assert.equal(await second.evaluate(() => !!window.listener), false)
+  await panel.click('#debug-start')
+  await panel.locator('#debug-live').waitFor()
+  await second.evaluate(() => window.emit('second-tab'))
+  const events = panel.locator('#debug-events')
+  await events.filter({ hasText: 'second-tab' }).waitFor()
+  assert.doesNotMatch(await events.innerText(), /first-tab/)
+  await app.bringToFront()
+  await events.filter({ hasText: 'first-tab' }).waitFor()
+  assert.doesNotMatch(await events.innerText(), /second-tab/)
+  await second.waitForFunction(() => !window.listener)
+  await second.reload()
+  await second.bringToFront()
+  await panel.locator('#debug-notice').filter({ hasText: '页面已更新' }).waitFor()
+  assert.equal(await second.evaluate(() => !!window.listener), false)
+  assert.equal(await events.locator('> *').count(), 0)
+  await app.bringToFront()
+  await events.filter({ hasText: 'first-tab' }).waitFor()
+  await panel.click('#debug-stop')
+  await second.bringToFront()
+  await panel.locator('#incidents-tab[aria-selected=true]').waitFor()
+  await app.bringToFront()
+  await panel.click('#rum-debug-tab')
+  await panel.locator('#debug-start').waitFor()
+  assert.equal(await app.evaluate(() => !!window.listener), false)
+})
+
+test('SDK events wake the panel even when its own timers are throttled', async t => {
+  const { app, panel } = await open(t, page => page.evaluate(mockSdk))
+  await panel.click('#rum-debug-tab')
+  await panel.click('#debug-start')
+  await panel.locator('#debug-live').waitFor()
+  // No panel timeout can fire during this sequence. A fixed poll loop stalls
+  // after its first read, even if the SDK delivers the next event immediately.
+  await panel.evaluate(() => {
+    window.resumeTimers = window.setTimeout
+    window.setTimeout = () => 0
+    window.delays = []
+    const list = document.querySelector('#debug-events')
+    new MutationObserver(() => {
+      const stamp = Number(list.querySelector('.debug-name')?.textContent)
+      if (stamp) window.delays.push(Date.now() - stamp)
+    }).observe(list, { childList: true })
+  })
+  for (let n = 1; n <= 5; n++) {
+    await app.evaluate(() => window.emit(String(Date.now())))
+    await panel.locator('#debug-count').filter({ hasText: '已采集 ' + n + ' · 已过滤 0 · 最近收到' }).waitFor()
+  }
+  const delays = await panel.evaluate(() => {
+    window.setTimeout = window.resumeTimers
+    return window.delays
+  })
+  assert.equal(delays.length, 5)
+  t.diagnostic('SDK callback to panel DOM (ms): ' + delays.join(', '))
+  await panel.click('#debug-clear')
+  await panel.locator('#debug-empty').waitFor()
+  assert.doesNotMatch(await panel.locator('#debug-count').innerText(), /最近收到/)
+  await app.evaluate(() => window.emit('after-clear'))
+  await panel.locator('.debug-event').filter({ hasText: 'after-clear' }).waitFor()
+  assert.equal(await panel.locator('.debug-event').count(), 1)
 })
 
 // Run against an actual local production build with XRAY_RUM_SDK=/.../dataflux-rum.js.

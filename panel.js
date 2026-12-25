@@ -1209,8 +1209,9 @@ function renderTimeline(events, view) {
   }
 }
 
-// A debug session belongs to one open side panel and one top-level document.
-// Unlike request history, debug events never go to the worker or storage.
+// Only the active document has a listener. Suspended lists belong to this
+// panel, never to the worker or storage, and contain no detached DOM trees.
+const suspendedDebug = new Map()
 let debugging
 let debugNotice
 const debugList = byId('debug-events')
@@ -1224,7 +1225,7 @@ function renderDebugStatus() {
   byId('debug-intro').hidden = live
   byId('debug-live').hidden = !live
   if (live) {
-    const { events, lost } = debugging
+    const { events, lost, receivedAt } = debugging
     const latest = events.find(e => e.ids)
     const app = byId('debug-app')
     app.textContent = app.title = latest?.ids.appId || lastRum?.ids?.appId || ''
@@ -1232,7 +1233,8 @@ function renderDebugStatus() {
     const count = events.length - filtered
     byId('debug-count').textContent = pick('已采集 ' + count + ' · 已过滤 ' + filtered,
       count + ' collected · ' + filtered + ' filtered') +
-      (lost ? pick(' · 已移除 ' + lost, ' · ' + lost + ' evicted') : '')
+      (lost ? pick(' · 已移除 ' + lost, ' · ' + lost + ' evicted') : '') +
+      (receivedAt ? pick(' · 最近收到 ', ' · Last received ') + formatClockMs(receivedAt) : '')
     const http = lastRum?.http
     const result = http ? 'HTTP ' + http : http === 0 ? pick('状态不可见', 'status hidden') : pick('未观察到', 'not observed')
     byId('debug-intake').textContent = pick('最近批次上报 ' + result + '，单条入库请到观测云核对。',
@@ -1283,7 +1285,7 @@ function debugCard(event) {
   row.append(header)
   if (reason) return row
   // Build the heavier links and copy controls only when inspected.
-  row.addEventListener('toggle', () => {
+  function showBody() {
     if (!row.open || row.childElementCount > 1) return
     const body = element('div', 'debug-body')
     const tags = [['service', event.service], ['env', event.env], ['version', event.version]].filter(([, value]) => value)
@@ -1311,7 +1313,13 @@ function debugCard(event) {
       body.append(attrs)
     }
     row.append(body)
-  })
+  }
+  row.addEventListener('toggle', showBody)
+  if (event.open) {
+    row.open = true
+    showBody()
+    delete event.open
+  }
   return row
 }
 
@@ -1341,17 +1349,39 @@ function renderDebugEvents(relabel = false) {
   const empty = byId('debug-empty')
   empty.hidden = index !== 0
   empty.textContent = debugging.events.length ? pick('没有匹配的事件。', 'No matching events.') :
-    pick('正在监听。请在页面上点击、切换路由或发起请求。', 'Listening. Click, navigate within the page or trigger a request.')
+    pick('正在监听。请点击页面或发起请求。SDK 处理完事件后就会显示，无需等待批次上报。',
+      'Listening. Click or make a request. Events appear when the SDK finishes processing them, before the batch upload.')
   renderDebugStatus()
 }
 
-function stopDebug(reason) {
+function suspendDebug(session) {
+  session.active = debugActive
+  session.scroll = window.scrollY
+  session.type = debugType.value
+  session.query = debugSearch.value
+  for (const event of session.events) {
+    if (event.card?.open) event.open = true
+    delete event.card
+  }
+  // The previous read may already be in transit. Drain the last entries and
+  // release the SDK before the same document can be subscribed again.
+  const tail = readDebug(session, 'suspend').catch(() => undefined)
+  session.closed = Promise.all([session.pending, tail]).then(([, batch]) => {
+    if (batch) appendDebug(session, batch)
+  })
+  suspendedDebug.set(session.tabId, session)
+}
+
+function stopDebug(reason, suspend = false) {
   const session = debugging
   debugging = undefined
   debugNotice = reason
-  if (session) {
-    clearTimeout(session.timer)
-    void readDebug(session, 'stop').catch(() => {})
+  if (session?.ready) {
+    if (suspend) suspendDebug(session)
+    else {
+      session.version++
+      void readDebug(session, 'stop').catch(() => {})
+    }
   }
   debugList.replaceChildren()
   debugType.value = debugSearch.value = ''
@@ -1359,18 +1389,9 @@ function stopDebug(reason) {
   renderDebugStatus()
 }
 
-async function pollDebug(session, clear = false) {
-  const version = ++session.version
-  clearTimeout(session.timer)
-  const batch = await readDebug(session, clear ? 'clear' : 'take').catch(() => undefined)
-  if (session !== debugging || session.version !== version) return
-  if (!batch) return stopDebug('changed')
-  if (clear) {
-    debugList.replaceChildren()
-    session.events = []
-    session.lost = 0
-  }
+function appendDebug(session, batch) {
   if (batch.events.length) {
+    session.receivedAt = Date.now()
     const matches = []
     for (const event of batch.events) {
       if (event.key) matches.push({ key: event.key, ids: event.ids })
@@ -1388,7 +1409,16 @@ async function pollDebug(session, clear = false) {
     for (const event of removed) event.card?.remove()
     session.lost += batch.lost + removed.length
   }
-  if (clear || batch.events.length) renderDebugEvents()
+}
+
+async function receiveDebug(session, clear = false) {
+  const version = ++session.version
+  const batch = await readDebug(session, clear ? 'clear' : 'take').catch(() => undefined)
+  if (session.version !== version) return
+  if (batch) appendDebug(session, batch)
+  if (session !== debugging) return
+  if (!batch) return stopDebug('changed')
+  if (batch.events.length) renderDebugEvents()
   // Reuse the page's intake observer. Idle sessions don't need periodic scans
   // of the full Resource Timing buffer.
   if (batch.intakeChanged) session.recheck = true
@@ -1396,31 +1426,64 @@ async function pollDebug(session, clear = false) {
     session.recheck = false
     void checkRum()
   }
-  session.timer = setTimeout(() => pollDebug(session), 650)
+  session.pending = receiveDebug(session)
 }
 
-byId('debug-start').addEventListener('click', async () => {
-  if (debugging || !current.enabled || current.paused || !debugActive) return
+function beginDebug(saved) {
   const session = debugging = {
     tabId: current.tabId, origin: current.origin, owner: crypto.randomUUID(),
-    values: byId('debug-values').checked, events: [], lost: 0, version: 0
+    documentId: saved?.documentId, values: saved?.values ?? byId('debug-values').checked,
+    events: [], lost: 0, version: 0
   }
   renderDebugStatus()
+  const connected = connectDebug(session, saved)
+  // A second switch during reconnection must wait for the first attempt.
+  if (saved) saved.closed = connected
+}
+
+async function connectDebug(session, saved) {
+  if (saved) await saved.closed
+  if (debugging !== session) return
   const result = await startDebug(session).catch(() => 'changed')
   if (debugging !== session) {
-    if (result === 'active') void readDebug(session, 'stop').catch(() => {})
+    if (result === 'active') await readDebug(session, 'stop').catch(() => {})
     return
   }
+  suspendedDebug.delete(session.tabId)
   if (result !== 'active') return stopDebug(typeof result === 'string' ? result : 'changed')
+  if (saved) {
+    session.events = saved.events
+    session.lost = saved.lost
+    session.receivedAt = saved.receivedAt
+    debugType.value = saved.type
+    debugSearch.value = saved.query
+    byId('debug-values').checked = saved.values
+  }
   session.ready = true
   renderDebugEvents()
-  void pollDebug(session)
+  if (saved?.active && debugActive && !snapshot && byId('history').hidden) window.scrollTo(0, saved.scroll)
+  session.pending = receiveDebug(session)
+}
+
+byId('debug-start').addEventListener('click', () => {
+  if (!debugging && current.enabled && !current.paused && debugActive) beginDebug()
 })
-byId('debug-clear').addEventListener('click', () => { if (debugging?.ready) void pollDebug(debugging, true) })
+byId('debug-clear').addEventListener('click', () => {
+  if (!debugging?.ready) return
+  debugList.replaceChildren()
+  debugging.events = []
+  debugging.lost = 0
+  debugging.receivedAt = undefined
+  renderDebugEvents()
+  debugging.pending = receiveDebug(debugging, true)
+})
 byId('debug-stop').addEventListener('click', () => stopDebug())
 debugSearch.addEventListener('input', () => renderDebugEvents())
 debugType.addEventListener('change', () => renderDebugEvents())
-window.addEventListener('pagehide', () => stopDebug())
+window.addEventListener('pagehide', () => {
+  suspendedDebug.clear()
+  stopDebug()
+})
 
 function switchMode(recall, anchor, debug = false) {
   if (busy || snapshot || !current.enabled || (recall === recallActive && debug === debugActive)) return
@@ -1710,12 +1773,16 @@ function render(state) {
     return latest?.rum && latest.id !== current[key]?.[0]?.id && !matchesCurrentRum(latest.rum)
   })
   if (state.slowThresholdMs) slowThresholdMs = state.slowThresholdMs
-  if (reset || (state.paused && !current.paused)) stopDebug()
+  const switched = state.tabId != null && state.tabId !== current.tabId
+  if (reset || (state.paused && !current.paused)) stopDebug(undefined, switched)
+  const saved = switched && suspendedDebug.get(state.tabId)
+  const resume = saved && state.enabled && !state.paused && state.origin === saved.origin
+  if (!resume && (reset || state.paused)) suspendedDebug.delete(state.tabId)
   if (reset) {
     showSettings(false)
     liveView = newView(followPage)
     recallActive = false
-    debugActive = false
+    debugActive = !!(resume && saved.active)
   }
   if (reset || state.recallEnabled !== current.recallEnabled) {
     recallView = newView('')
@@ -1730,6 +1797,7 @@ function render(state) {
     }
   }
   current = state
+  if (resume) beginDebug(saved)
   if (recheck) {
     rumRevision++
     clearTimeout(rumRetry)
@@ -2379,7 +2447,16 @@ try {
   document.body.hidden = false
 }
 chrome.tabs.onActivated.addListener(() => { void refresh() })
+function forgetDebug(tabId) {
+  suspendedDebug.delete(tabId)
+  if (debugging?.tabId === tabId) stopDebug()
+}
+chrome.tabs.onRemoved.addListener(forgetDebug)
+chrome.tabs.onDetached.addListener(forgetDebug)
+chrome.tabs.onReplaced.addListener((_added, removed) => forgetDebug(removed))
 chrome.tabs.onUpdated.addListener((tabId, change) => {
+  const saved = suspendedDebug.get(tabId)
+  if (saved && (change.discarded || (change.url && new URL(change.url).origin !== saved.origin))) forgetDebug(tabId)
   if (tabId === current.tabId && (change.url || change.status)) scheduleRefresh()
   if (tabId === current.tabId && change.status === 'complete') void checkRum(true)
 })
@@ -2390,6 +2467,16 @@ chrome.runtime.onMessage.addListener(message => {
   }
 })
 chrome.storage.onChanged.addListener((changes, area) => {
+  if (area === 'local' && changes.sites) {
+    for (const [tabId, session] of suspendedDebug) {
+      if (!changes.sites.newValue?.[session.origin]) forgetDebug(tabId)
+    }
+  }
+  if (area === 'session' && changes.controls) {
+    for (const [tabId, session] of suspendedDebug) {
+      if (changes.controls.newValue?.[tabId]?.[session.origin]?.paused) forgetDebug(tabId)
+    }
+  }
   if (area === 'local' && changes.guanceTargets) {
     guanceTargets = changes.guanceTargets.newValue ?? {}
     refreshGuanceRows()

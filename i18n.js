@@ -15,7 +15,7 @@ const english = {
   '实时查看 SDK 事件': 'Inspect live SDK events',
   '查看开启后的页面、操作、资源、错误和长任务，区分已采集和被过滤的事件。': 'See new views, actions, resources, errors and long tasks, including events filtered by the SDK.',
   '仅当前标签页 · 最近 100 条': 'Current tab · Last 100 events',
-  '调试列表只留在侧栏内存中。停止调试、关闭侧栏或切换标签页会清空列表。匹配到的事件 ID 随原记录保留。': 'The list stays in panel memory. Stopping, closing the panel or switching tabs clears it. Matched event IDs stay with their records.',
+  '切换标签页时暂停调试，返回原页自动继续。列表仅存于侧栏内存，停止调试、刷新页面或关闭侧栏后清空。': 'Debugging pauses when you switch tabs and resumes when you return. The list stays in panel memory until you stop debugging, reload the page or close the panel.',
   '预览自定义属性值': 'Preview custom attribute values',
   '默认只显示属性名。仅预览经过筛选的简单值，仍可能包含业务信息。': 'Only names are shown by default. Filtered simple values may still contain business data.',
   '开始调试': 'Start debugging',

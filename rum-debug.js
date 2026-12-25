@@ -24,6 +24,9 @@ function subscribe(origin, owner, values, sensitive) {
   let sequence = 0
   let lost = 0
   let lease
+  let waiting
+  let delivery
+  const batchMs = 24
 
   function track(type, key, object, dispatch) {
     if (!key.startsWith(owner + '.') || !object || typeof object !== 'object') return
@@ -106,14 +109,18 @@ function subscribe(origin, owner, values, sensitive) {
       lost++
     }
     queue.push(row)
+    // Finish this native dispatch first (the error bridge can still bind its
+    // key), and group bursts without waiting for a panel timer.
+    if (waiting && queue.length === 1) schedule(batchMs)
   }
 
   function stop() {
     clearTimeout(lease)
+    cancelRead()
     window.removeEventListener('pagehide', stop)
     if (hook.debug?.owner === owner) delete hook.debug
     sources.length = queue.length = 0
-    sdk.clearDebugSession(listen)
+    try { sdk.clearDebugSession(listen) } catch {}
   }
 
   function renew() {
@@ -121,21 +128,67 @@ function subscribe(origin, owner, values, sensitive) {
     lease = setTimeout(stop, 6000)
   }
 
+  function cancelRead() {
+    clearTimeout(delivery)
+    waiting?.()
+    waiting = undefined
+  }
+
+  function active() {
+    try {
+      return hook.debug?.owner === owner && sdk === window.DATAFLUX_RUM && sdk.getDebugSession() === true
+    } catch {
+      return false
+    }
+  }
+
+  function drain() {
+    const result = { events: queue.splice(0), lost, intakeChanged: hook.debug.intakeChanged }
+    hook.debug.intakeChanged = false
+    lost = 0
+    return result
+  }
+
+  function schedule(ms) {
+    clearTimeout(delivery)
+    delivery = setTimeout(() => {
+      const resolve = waiting
+      waiting = undefined
+      if (!active()) {
+        resolve()
+        stop()
+        return
+      }
+      resolve(drain())
+    }, ms)
+  }
+
   if (sdk.addDebugSession(listen) !== true) return 'unsupported'
   try {
     hook.debug = {
       owner, track, key: () => owner + '.' + (++sequence), stop,
-      take(clear) {
-        if (sdk !== window.DATAFLUX_RUM || sdk.getDebugSession() !== true) {
+      take(command) {
+        cancelRead()
+        if (command === 'stop' || !active()) {
           stop()
           return
         }
+        if (command === 'suspend') {
+          const tail = drain()
+          stop()
+          return tail
+        }
         renew()
-        const result = { events: clear ? [] : queue.splice(0), lost, intakeChanged: this.intakeChanged }
-        this.intakeChanged = false
-        if (clear) sources.length = queue.length = 0
-        lost = 0
-        return result
+        if (command === 'clear') {
+          sources.length = queue.length = lost = 0
+          return drain()
+        }
+        // executeScript awaits the result without a DOM event or page message.
+        // Idle reads still check intake status and maintain the lease.
+        return new Promise(resolve => {
+          waiting = resolve
+          schedule(queue.length ? batchMs : 2000)
+        })
       }
     }
     window.addEventListener('pagehide', stop, { once: true })
@@ -186,9 +239,10 @@ export function debugEvent(raw, owner, values = false) {
 }
 
 export async function startDebug(session) {
-  const { tabId, origin, owner, values } = session
+  const { tabId, documentId, origin, owner, values } = session
   const [frame] = await chrome.scripting.executeScript({
-    target: { tabId }, world: 'MAIN', func: subscribe, args: [origin, owner, values, privateField.source]
+    target: documentId ? { tabId, documentIds: [documentId] } : { tabId },
+    world: 'MAIN', injectImmediately: true, func: subscribe, args: [origin, owner, values, privateField.source]
   })
   if (frame?.documentId) session.documentId = frame.documentId
   return frame?.result
@@ -198,12 +252,11 @@ export async function readDebug(session, command = 'take') {
   const { tabId, documentId, origin, owner, values } = session
   if (!documentId) return
   const [frame] = await chrome.scripting.executeScript({
-    target: { tabId, documentIds: [documentId] }, world: 'MAIN', args: [origin, owner, command],
+    target: { tabId, documentIds: [documentId] }, world: 'MAIN', injectImmediately: true, args: [origin, owner, command],
     func: (origin, owner, command) => {
       const debug = window[Symbol.for('browser-x-ray.responses')]?.debug
       if (location.origin !== origin || debug?.owner !== owner) return
-      if (command === 'stop') return debug.stop()
-      return debug.take(command === 'clear')
+      return debug.take(command)
     }
   })
   const result = frame?.result

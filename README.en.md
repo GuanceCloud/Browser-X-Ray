@@ -150,7 +150,9 @@ For troubleshooting, developers can run this read-only check in the top-level pa
 3. Expand an event to see its service, environment, version, session sampling, IDs, and any available status and duration. By default only filtered custom attribute names appear. Select **Preview custom attribute values** before starting to see up to 12 simple values. Strings are limited to 100 characters. Nested values and common sensitive fields are excluded. Previews can still contain business data.
 4. Select **Filtered** to see events that the SDK reports as rejected by `beforeSend`, rate limited or outside a tracked session. These rows show only type, time and reason. Disabled collectors, events processed before debugging and requests that never reach SDK event assembly do not appear.
 
-**Collected** means the SDK accepted the event. **Last batch** shows the most recent visible upload status for this page. A batch can contain many events. HTTP 200 alone cannot confirm individual ingestion. Open the corresponding Guance link to verify it.
+**Collected** means the SDK accepted the event. Cards show when the event occurred. **Last received** shows when the panel received the latest debug events. To detect repeated clicks, the SDK may wait about a second after a single click before producing an Action. The panel displays the event without waiting for a network upload.
+
+**Last batch** shows the most recent visible upload status for this page. A batch can contain many events. HTTP 200 alone cannot confirm individual ingestion. If the Guance viewer initially shows no data, keep the same event ID and time range and click **Refresh** in the viewer a little later. You can leave the original page open without repeating the action.
 
 <details>
 <summary>Example · Find a single HTTP 500 resource in Guance</summary>
@@ -159,7 +161,9 @@ For troubleshooting, developers can run this read-only check in the top-level pa
 
 </details>
 
-Debugging is off by default. It leaves sampling, replay and `beforeSend` unchanged. Switching to **Records** or **Request history** within the panel keeps debugging active, indicated by a green dot. Only the latest 100 events stay in page and panel memory. The trash button clears the list and keeps listening. Stopping, pausing capture, closing the panel, changing browser tabs or reloading the page ends the session. Start again to resume.
+**Returning from Guance** — Keep the side panel open and switch back to the original browser tab. Debugging pauses while you are away and resumes on the same page with your events, filters and expanded details intact. Events processed while away are skipped. Start debugging separately in each tab, even for identical URLs.
+
+Debugging is off by default. It leaves sampling, replay and `beforeSend` unchanged. Switching to **Records** or **Request history** within the panel keeps debugging active, indicated by a green dot. Each debugged tab keeps its last 100 events in memory. The trash button clears the list and keeps listening. Stopping debugging, pausing or disabling capture, closing the tab, reloading or loading a new document ends debugging for that page. Closing the panel clears all its debug lists.
 
 If the same Fetch response, XHR or error object uniquely matches an event in the same app, session and view, its event ID is added to the record and to request history if enabled. Matched IDs stay with the original records after debugging stops. Custom attribute previews are never included in snapshots or reports.
 
