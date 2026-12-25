@@ -38,8 +38,8 @@ Developers, testers, product teams and support staff can investigate requests, e
 
 A customer should be able to check whether a specific action is visible in the chosen workspace. This involves the extension, authorization service, console and query service. Reuse the event IDs in SDK 3.3.28.
 
-- [ ] **Connect to Guance** from the panel. Confirm site, workspace and application in Guance. Support disconnect and reconnect. Keep manual workspace selection and site-only links available without authorization.
-- [ ] **Verify one event** from its card. Cover Action end to end first, then the other four types. Show a match only for the authorized application, type and exact ID.
+- [ ] **Connect to Guance** from the panel. Confirm site, workspace and application in Guance. Checks and disconnect must work even after all console tabs close. Reconnect when the grant expires. Keep manual workspace selection and site-only links available without authorization.
+- [ ] **Verify one event** from its card. Implement all five types in one read-only diagnostic operation. Offer only the types granted for this connection and verify Action end to end first. Show a match only for the authorized application, type and exact ID.
 - [ ] **Explain the next step** for SDK filtering, missing IDs, empty results, denied access, expired connections and failed queries. Support bounded retries, cancellation and manual checks.
 
 Validate a CN3 page reporting to CN4, duplicate App IDs across workspaces, delayed visibility, tab switches and revocation. See the [connection design and test cases](guance-connection.en.md).
