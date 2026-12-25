@@ -4,7 +4,7 @@
 
 Browser X-Ray is a standalone side panel for Chrome and Edge. When a page fails or slows down, inspect requests, response bodies, Trace IDs, JavaScript stack traces, and the actions leading up to the error. Copy a summary or save a snapshot locally. With request history enabled, you can check what a successful call sent and received even if DevTools was closed. You can use it without Web RUM, changes to your site, or an observability account.
 
-[Update an existing installation](#update-an-existing-installation) · [Investigate your first error](#investigate-your-first-error) · [Configure the Browser SDK](#configure-the-browser-sdk) · [Debug Web RUM in real time](#debug-web-rum-in-real-time)
+[Update an existing installation](#update-an-existing-installation) · [Investigate your first error](#investigate-your-first-error) · [Configure the Browser SDK](#configure-the-browser-sdk) · [Debug Web RUM in real time](#debug-web-rum-in-real-time) · [Progress and roadmap](docs/roadmap.en.md)
 
 ## Install and update
 
@@ -76,7 +76,7 @@ If you see this message after clicking **Enable request history for this site**,
 | Link to a Guance session and view | The top-level page's `window.DATAFLUX_RUM.getInternalContext()` provides application, session and view IDs | Look for **Linked** in **Web RUM check**. [Set a workspace ID](#open-guance-from-your-website) for filtered searches. Leave it blank to open the console home page. |
 | Inspect live SDK events and locate individual requests or errors | A Browser SDK build with the live debug API | Select **RUM debug → Start debugging** before reproducing the issue. Keep the side panel open. |
 
-**Version compatibility**　v0.10.0 is the extension version. The ZIP does not include the SDK. The published npm packages `@cloudcare/browser-rum` and `@cloudcare/browser-rum-slim` 3.3.27 support session and view links but lack live debugging. A configuration flag cannot add the missing functionality. Use the check below to verify the build running on the site.
+**Version compatibility**　Extension v0.10.0 has been tested with [`@cloudcare/browser-rum` 3.3.28](https://www.npmjs.com/package/@cloudcare/browser-rum/v/3.3.28) and [`@cloudcare/browser-rum-slim` 3.3.28](https://www.npmjs.com/package/@cloudcare/browser-rum-slim/v/3.3.28) from npm. Both support live debugging and individual event links. Version 3.3.27 still supports session and view links. Upgrade the SDK loaded by the website for live debugging. The extension ZIP does not include the SDK.
 
 <details>
 <summary>Set up Web RUM for the first time with npm, a CDN or a private DataKit</summary>
@@ -144,6 +144,8 @@ For troubleshooting, developers can run this read-only check in the top-level pa
 3. Copy one ID using its icon or click **Copy Web RUM IDs** to copy all of them. To find records from the same session in the current list, select **All pages** and paste the Session ID into search. Select **Include Web RUM IDs** when saving or exporting if needed. **Copy summary** omits these fields.
 
 ### Debug Web RUM in real time
+
+> **In the v0.10.0 release**, switching browser tabs clears the debug list. Start debugging again when you return. Automatic resume and **Last received**, described below, are available in the source tree and planned for [v0.10.1](docs/roadmap.en.md).
 
 1. [Check SDK support](#check-the-sdk-on-the-page), enable capture for the site, open **RUM debug** and click **Start debugging**. Full, DOM and Slim builds with the live debug API all work.
 2. Keep the panel open and perform an action such as saving an order. The panel shows **View, Action, Resource, Error and Long Task** events with the newest timestamps first. Filter by type or search by path, action name, custom attribute or ID. The SDK may update the same View more than once.
