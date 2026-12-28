@@ -3,6 +3,7 @@ name: Test extension
 on:
   push:
     branches: [main]
+    tags: ['v*.*.*']
   pull_request:
 
 permissions:
@@ -30,3 +31,37 @@ jobs:
           unzip -q Browser-X-Ray.zip -d "$RUNNER_TEMP/xray"
       - name: Test the packaged extension
         run: XRAY_EXTENSION="$RUNNER_TEMP/xray" npm test
+
+  release:
+    if: github.ref_type == 'tag' && github.repository == 'GuanceCloud/Browser-X-Ray'
+    needs: test
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify the original GitLab build from OSS
+        run: |
+          set -euo pipefail
+          tag="$GITHUB_REF_NAME"
+          [[ $tag =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ && $tag == "v$(jq -r .version manifest.json)" ]]
+          digest=$(git tag -l "$tag" --format='%(contents:subject)')
+          [[ $digest =~ ^[0-9a-f]{64}$ ]]
+          for file in Browser-X-Ray.zip Browser-X-Ray.zip.sha256; do
+            curl -fsSL --proto '=https' --retry 4 --retry-all-errors --max-time 60 \
+              "https://static.guance.com/browser-x-ray/$tag/$file" -o "$file"
+          done
+          printf '%s  Browser-X-Ray.zip\n' "$digest" | cmp - Browser-X-Ray.zip.sha256
+          sha256sum -c Browser-X-Ray.zip.sha256
+          unzip -tq Browser-X-Ray.zip
+          unzip -p Browser-X-Ray.zip manifest.json | cmp - manifest.json
+      - name: Publish the ZIP and checksum
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" --verify-tag --title "Browser X-Ray $GITHUB_REF_NAME" \
+            --notes-file "docs/releases/$GITHUB_REF_NAME.md" Browser-X-Ray.zip Browser-X-Ray.zip.sha256

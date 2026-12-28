@@ -4,9 +4,12 @@
   "type": "module",
   "scripts": {
     "test": "node --test tests/*.mjs",
-    "package": "./scripts/package.sh"
+    "package": "./scripts/package.sh",
+    "verify:release": "bash scripts/verify-release.sh",
+    "release": "bash scripts/release-tag.sh"
   },
   "devDependencies": {
+    "ali-oss": "6.23.0",
     "playwright": "1.65.2"
   }
 }
