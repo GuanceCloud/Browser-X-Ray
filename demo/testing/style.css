@@ -1,0 +1,76 @@
+:root { font: 15px/1.55 -apple-system,BlinkMacSystemFont,"PingFang SC",sans-serif; color: #202d29; background: #f5f6f3; font-variant-numeric: tabular-nums; }
+* { box-sizing: border-box }
+body,h1,h2,p { margin: 0 }
+header { background: white; border-bottom: 1px solid #dfe5df }
+.bar,main { max-width: 960px; width: calc(100% - 64px); margin: auto }
+.bar,.brand,.heading,.actions,.line,button { display: flex; align-items: center; gap: 10px }
+.bar { min-height: 72px }
+.brand { margin-right: auto; font-size: 19px; font-weight: 650; letter-spacing: .02em }
+.brand svg { width: 36px }
+.site,small,code,.eyebrow { font-size: 12px; font-weight: 550; color: #5a6d65 }
+.site { color: #855224; background: #fff0d9; border-radius: 6px; padding: 3px 8px }
+.heading,.line { justify-content: space-between; flex-wrap: wrap }
+.heading { margin: 34px 0 21px }
+.eyebrow { letter-spacing: .12em; margin-bottom: 2px }
+h1 { font-size: 29px; line-height: 1.4 }
+#total { display: inline-block; font-size: 16px; vertical-align: 4px; padding: 1px 8px; color: #416454; background: #e3ebe5; border-radius: 7px }
+.actions { flex-wrap: wrap }
+button { background: white; color: #31493e; border: 1px solid #cfd9d3; border-radius: 9px; padding: 9px 15px; font: inherit; font-size: 14px; font-weight: 550; cursor: pointer; justify-content: center; gap: 7px; transition: background .12s }
+button svg { width: 16px; height: 16px; stroke-width: 1.85; fill: none; stroke: currentColor; stroke-linecap: round; stroke-linejoin: round }
+button:hover { background: #eff6f2; border-color: #98b2a6 }
+button:focus-visible { outline: 3px solid #70af9b; outline-offset: 2px }
+button:active { transform: translateY(1px) }
+.primary { background: #254f42; color: white; border-color: #254f42 }
+.primary:hover { background: #326854; border-color: #326854 }
+section { background: white; border: 1px solid #dfe5df; border-radius: 16px; box-shadow: 0 2px 4px #25383104; overflow: hidden }
+#filters { display: flex; gap: 24px; padding: 0 24px; border-bottom: 1px solid #ebefea }
+#filters button { background: none; border: 0; color: #65746e; border-bottom: 3px solid transparent; padding: 16px 2px 13px; border-radius: 0 }
+#filters button[aria-pressed=true] { border-bottom-color: #276550; color: #215a47 }
+table { border-collapse: collapse; width: 100%; text-align: left }
+th,td { padding: 12px 24px; font-size: 14px }
+th { color: #64736d; background: #f9faf8; font-size: 13px; font-weight: 500; padding-block: 10px }
+td { border-top: 1px solid #eff1ef; height: 62px }
+td:last-child,th:last-child { text-align: right }
+tr:hover td { background: #fbfcf9 }
+.id,.count { color: #67766f; font-size: 13px }
+.item,.price { font-weight: 550 }
+.count { margin-left: 5px }
+.status { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; background: #f0f2f0; color: #54645e; padding: 3px 9px; border-radius: 20px; white-space: nowrap }
+.status::before,#sdk::before { content: ""; display: inline-block; width: 6px; height: 6px; border-radius: 50%; background: currentColor }
+.status[data-status="制作中"] { background: #fff2db; color: #935907 }
+.status[data-status="待取餐"] { background: #def3e8; color: #1c6948 }
+td button { margin-left: auto; background: transparent; border: 0; border-radius: 6px; padding: 4px 0 4px 8px; font-size: 13px; color: #176650; white-space: nowrap }
+#empty { padding: 28px; text-align: center; color: #63756d }
+#result { font-size: 13px; background: #f5faf6; color: #356650; padding: 13px 24px; border-top: 1px solid #e4eee7 }
+#result.bad { background: #fff5ef; color: #a13621 }
+.checks { margin-top: 20px; padding: 20px 24px 22px }
+h2 { font-size: 17px }
+#sdk { color: #935907; font-size: 13px }
+#sdk::before { margin-right: 6px; vertical-align: 2px }
+#sdk.ready { color: #247053 }
+.checks p { color: #586863; font-size: 14px; margin: 7px 0 16px }
+.checks button { padding: 7px 12px; font-size: 13px }
+small { color: #697971; font-weight: 450 }
+footer { color: #66756c; font-size: 12px; margin: 18px 0 28px }
+@media(max-width:760px) {
+  .bar,main { width: calc(100% - 32px) }
+  .bar { min-height: 60px }
+  .heading { margin: 22px 0 14px; gap: 14px }
+  #filters { gap: 16px; padding: 0 14px }
+  th,td { padding: 10px; font-size: 13px }
+  .checks,#result { padding: 14px }
+}
+@media(max-width:545px) {
+  .brand { font-size: 16px }
+  .brand svg { width: 30px }
+  td,th { padding: 8px 5px }
+  td:first-child,th:first-child { padding-left: 10px }
+  td:last-child,th:last-child { padding-right: 10px }
+  .id,th:first-child { display: none }
+  .count { display: block; margin: 0 }
+  .status { font-size: 11px; padding: 3px 6px }
+  #filters { gap: 12px; justify-content: space-between }
+  #filters button,td button { font-size: 12px; padding-inline: 0 }
+  #sdk { font-size: 12px }
+  .actions { gap: 8px }
+}

@@ -1,3 +1,5 @@
+import { expireCloud, registerCloud } from './cloud-worker.js'
+import { isConsentPage, sites as cloudSites, consentPaths } from './cloud-sites.js'
 import { appendRecall, listRecall, clearRecall, expireRecall, linkRecall } from './recall.js'
 import { saveEvents } from './session.js'
 import { registerNetwork, isSlowRequest, SLOW_REQUEST_MS, SLOW_THRESHOLDS } from './network.js'
@@ -39,7 +41,7 @@ function serialize(task) {
 function siteOf(address) {
   try {
     const url = new URL(address)
-    if (!['https:', 'http:'].includes(url.protocol)) return null
+    if (!['https:', 'http:'].includes(url.protocol) || (cloudSites.length && isConsentPage(url))) return null
     if (url.hostname === 'chromewebstore.google.com' ||
         (url.hostname === 'chrome.google.com' && url.pathname.startsWith('/webstore')) ||
         (url.hostname === 'microsoftedge.microsoft.com' && url.pathname.startsWith('/addons'))) return null
@@ -48,6 +50,12 @@ function siteOf(address) {
     return null
   }
 }
+
+registerCloud(async ({ tabId, origin }) => {
+  await ready
+  const tab = await chrome.tabs.get(tabId)
+  return tab.active && siteOf(tab.url) === origin && Object.hasOwn(sites, origin) && !controls[tabId]?.[origin]?.paused
+})
 
 function pageContext(address) {
   const url = new URL(address)
@@ -164,6 +172,7 @@ async function setRecall(origin, enabled, queryEnabled) {
   if (enabled) {
     next[origin] = { since: previous?.since ?? Date.now() }
     if (queryEnabled) next[origin].querySince = previous?.querySince ?? Date.now()
+    if (previous?.rule) next[origin].rule = previous.rule
   } else delete next[origin]
   await chrome.storage.local.set({ recallSites: next })
   recallSites = next
@@ -269,6 +278,7 @@ async function appendEvent(tabId, event, origin, { recall = false, incident = tr
 // One observation per tab, in worker memory only. Even a successful request
 // with recall off can confirm propagation. Never retain its URL or trace ID.
 const traceChecks = new Map()
+const consentApi = '/api/v1/browser_xray/oauth/authorize'
 const clearPending = registerNetwork({
   appendEvent, isRecallEnabled, isQueryEnabled,
   observeTrace({ tabId, origin, context }, documentId, at, protocol, sampled) {
@@ -281,9 +291,15 @@ const clearPending = registerNetwork({
     traceChecks.set(tabId, { origin, documentId, page, view, at, protocol, sampled })
   },
   getSlowThreshold: () => slowThresholdMs,
-  async isEnabled(origin) {
+  async isEnabled(origin, tabId, url) {
     await ready
-    return Object.hasOwn(sites, origin)
+    if (!Object.hasOwn(sites, origin)) return false
+    if (cloudSites.length && url.endsWith(consentApi) &&
+        cloudSites.some(site => site.console === origin && url === site.api + consentApi)) {
+      const tab = await chrome.tabs.get(tabId).catch(() => null)
+      return !!tab && siteOf(tab.url) === origin
+    }
+    return true
   },
   async getRequestContext(details, origin) {
     if (controls[details.tabId]?.[origin]?.paused) return null
@@ -316,7 +332,14 @@ async function syncScripts(settings) {
     if (registered.length) await chrome.scripting.unregisterContentScripts({ ids: registered.map(s => s.id) })
     return
   }
-  const scripts = scriptFiles.map(script => ({ ...script, matches, runAt: 'document_start' }))
+  const excludeMatches = cloudSites.flatMap(site => {
+    if (!Object.hasOwn(settings, site.console)) return []
+    const base = scriptPattern(site.console).slice(0, -2)
+    return consentPaths.flatMap(path => [base + path, base + path + '?*'])
+  })
+  const scripts = scriptFiles.map(script => ({
+    ...script, matches, runAt: 'document_start', ...(excludeMatches.length && { excludeMatches })
+  }))
   const exists = script => registered.some(other => other.id === script.id)
   const update = scripts.filter(exists)
   const add = scripts.filter(script => !exists(script))
@@ -364,6 +387,7 @@ async function clearSiteEvents(origins) {
     else await chrome.storage.session.remove(key)
   }
   for (const origin of origins) {
+    void expireCloud(origin).catch(() => {})
     await clearPending({ origin })
     await clearRecall({ origin })
     delete recallSites[origin]
@@ -441,6 +465,7 @@ async function panelMessage(message) {
   const control = controls[tab.id]?.[origin] ?? {}
   const key = tabPrefix + tab.id
   if (message.type === 'panel-state') {
+    if (message.analysis && message.origin !== origin) throw new Error('页面已切换，请在当前页面重试。')
     const session = enabled ? await chrome.storage.session.get([key, 'storageWarning']) : {}
     const events = session[key] ?? []
     const enabledSites = Object.keys(sites).sort().map(site => ({ origin: site, trailEnabled: !!trailSites[site], recallEnabled: !!recallSites[site] }))
@@ -449,6 +474,10 @@ async function panelMessage(message) {
       slowThresholdMs, enabledSites,
       recallEnabled: enabled && !!recallSites[origin],
       queryEnabled: enabled && !!recallSites[origin]?.querySince,
+      ...(message.analysis && enabled && {
+        rule: recallSites[origin]?.rule || '',
+        steps: tracing(tab.id, origin) ? trailAt(tab.id, origin, Date.now()) : []
+      }),
       ...(message.includeRecall && { recallEvents: enabled && recallSites[origin] ? await listRecall(tab.id, origin) : [] }),
       storageWarning: session.storageWarning, writeFailed,
       ...(origin && pageContext(tab.url)),
@@ -476,6 +505,16 @@ async function panelMessage(message) {
     await setRecall(origin, message.enabled, message.queryEnabled === true)
   } else if (message.type === 'set-recall-query' && recallSites[origin] && typeof message.enabled === 'boolean') {
     await setRecall(origin, true, message.enabled)
+  } else if (message.type === 'set-analysis-rule' && recallSites[origin] &&
+      ['', 'success', 'code0', 'code200'].includes(message.rule)) {
+    // A side-panel preference only. Never reinstall page hooks or change
+    // the capture window. Turning off recall also forgets this preference.
+    const entry = { ...recallSites[origin] }
+    if (message.rule) entry.rule = message.rule
+    else delete entry.rule
+    const next = { ...recallSites, [origin]: entry }
+    await chrome.storage.local.set({ recallSites: next })
+    recallSites = next
   } else if (message.type === 'clear-recall' && recallSites[origin]) {
     const { page, openedAt } = message
     if ((page !== null && typeof page !== 'string') || !Number.isFinite(openedAt) || openedAt > Date.now()) {
@@ -656,7 +695,10 @@ function configure(installed = false) {
 }
 chrome.alarms.onAlarm.addListener(alarm => {
   if (alarm.name === 'expire-snapshots') void serialize(expireSnapshots)
-  if (alarm.name === 'expire-recall') void serialize(expireRecall)
+  if (alarm.name === 'expire-recall') {
+    void serialize(expireRecall)
+    void expireCloud().catch(() => {})
+  }
   if (alarm.name === 'expire-trails') void serialize(expireTrails)
 })
 chrome.runtime.onInstalled.addListener(() => configure(true))

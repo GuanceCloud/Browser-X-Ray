@@ -98,12 +98,16 @@
           <button type="button" role="tab" id="recall-tab" aria-controls="recall-events" aria-selected="false" tabindex="-1">
             <svg class="icon" aria-hidden="true"><use href="icons/ui.svg#history"/></svg>请求回溯
           </button>
+          <button type="button" role="tab" id="analysis-tab" aria-controls="analysis" aria-selected="false" tabindex="-1">
+            <svg class="icon" aria-hidden="true"><use href="icons/ui.svg#search"/></svg>排障分析
+          </button>
           <button type="button" role="tab" id="rum-debug-tab" aria-controls="rum-debug" aria-selected="false" tabindex="-1">
             <svg class="icon" aria-hidden="true"><use href="icons/ui.svg#layers"/></svg>RUM 调试
           </button>
         </div>
       </section>
       <div id="feedback" role="status"></div>
+      <section id="analysis" role="tabpanel" aria-labelledby="analysis-tab" hidden></section>
       <section id="history" hidden>
         <h2>已保存现场</h2>
         <p class="hint">现场只保存在本机，7 天后自动删除。</p>
@@ -165,6 +169,7 @@
           </div>
           <div id="debug-count"></div>
           <p class="hint" id="debug-intake"></p>
+          <div id="cloud-checks" aria-live="polite" hidden></div>
           <div class="debug-tools">
             <select id="debug-type" aria-label="事件类型">
               <option value="">全部事件</option>

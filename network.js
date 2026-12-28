@@ -278,7 +278,7 @@ export function registerNetwork({
         if (pending.has(id) || tasks.has(id) || active.has(id)) inOrder(id, () => forget(id));
         return;
       }
-      void isEnabled(origin).then(enabled => {
+      void isEnabled(origin, details.tabId, details.url).then(enabled => {
         if (enabled) listener(details);
         else if (pending.has(id) || tasks.has(id) || active.has(id)) inOrder(id, () => forget(id));
       });

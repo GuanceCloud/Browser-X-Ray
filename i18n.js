@@ -12,6 +12,7 @@ const english = {
   '附带 Web RUM ID': 'Include Web RUM IDs',
   '包含应用、会话、页面和可用的操作、资源、错误 ID。保存现场时会保留识别到的公网控制台地址。分享前请确认。': 'Includes app, session, view and available action, resource and error IDs. Snapshots also keep the detected public console URL. Review before sharing.',
   'RUM 调试': 'RUM debug',
+  '排障分析': 'Analyze',
   '实时查看 SDK 事件': 'Inspect live SDK events',
   '查看开启后的页面、操作、资源、错误和长任务，区分已采集和被过滤的事件。': 'See new views, actions, resources, errors and long tasks, including events filtered by the SDK.',
   '仅当前标签页 · 最近 100 条': 'Current tab · Last 100 events',

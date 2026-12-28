@@ -2,7 +2,7 @@
 
 [User guide](../README.en.md) · [Guance connection and event checks](guance-connection.en.md) · [简体中文](roadmap.md)
 
-**Updated December 25, 2026** · Latest public release [v0.10.0](https://github.com/GuanceCloud/Browser-X-Ray/releases/tag/v0.10.0). The next steps are to finish v0.10.1 and start v0.11.0. Future version numbers are planning targets. Check the release notes for shipped features.
+**Updated December 28, 2026** · Latest public release [v0.10.0](https://github.com/GuanceCloud/Browser-X-Ray/releases/tag/v0.10.0). Cloud checks in registered builds and the first analysis phase are unreleased. Future version numbers are planning targets. Check the release notes for shipped features.
 
 Developers, testers, product teams and support staff can investigate requests, exceptions and slow interactions on any supported site. Sites that use Guance Web RUM can also inspect SDK events and open matching records in Guance. Reading cloud results in the panel will require a separate, optional connection.
 
@@ -12,9 +12,9 @@ Developers, testers, product teams and support staff can investigate requests, e
 | --- | --- | --- |
 | 1. Live debugging | Inspect View, Action, Resource, Error and Long Task events, sampling, filters and selected attributes | Release automatic resume and the last received time |
 | 2. Exact links | Open viewers by event ID, jump to APM traces and session replay | Verify a real backend trace and the replay position |
-| 3. Cloud verification | Check the SDK, intake site, IDs and latest visible batch status locally | Confirm a specific event is visible in the selected workspace |
-| 4. Error Tracking | Locate a single error by ID | Show error groups, impact, status and source links |
-| 5. Incident reporting | Save snapshots locally, redact data, copy summaries and export Markdown | Preview a submission and get an issue number or access-controlled link |
+| 3. Cloud verification | Registered test builds check five types without an open console tab | Validate real membership, storage and gateway behavior on a test site and register distribution callbacks |
+| 4. Error Tracking | Open an error by ID, a time range in Error Center or the app's source map manager | Show groups, impact, status and restored frames |
+| 5. Incident reporting | Generate, preview, copy and export redacted local reports with optional links | Authorize submission and get an issue number or access-controlled link |
 | 6. Start debugging from Guance | Start in the side panel | Let Guance specify an app and workspace, then confirm a temporary session on the target site |
 
 ## Verification so far
@@ -36,13 +36,14 @@ Developers, testers, product teams and support staff can investigate requests, e
 
 ### v0.11.0 · Optional connection and cloud verification
 
-A customer should be able to check whether a specific action is visible in the chosen workspace. This involves the extension, authorization service, console and query service. Reuse the event IDs in SDK 3.3.28.
+The backend, console and extension work together locally. They reuse existing Browser SDK event IDs. Standard packages keep the feature off. See [registration and usage](guance-connection.en.md).
 
-- [ ] **Connect to Guance** from the panel. Confirm site, workspace and application in Guance. Checks and disconnect must work even after all console tabs close. Reconnect when the grant expires. Keep manual workspace selection and site-only links available without authorization.
-- [ ] **Verify one event** from its card. Implement all five types in one read-only diagnostic operation. Offer only the types granted for this connection and verify Action end to end first. Show a match only for the authorized application, type and exact ID.
-- [ ] **Explain the next step** for SDK filtering, missing IDs, empty results, denied access, expired connections and failed queries. Support bounded retries, cancellation and manual checks.
-
-Validate a CN3 page reporting to CN4, duplicate App IDs across workspaces, delayed visibility, tab switches and revocation. See the [connection design and test cases](guance-connection.en.md).
+- [x] Site binding, explicit workspace and application selection, 15-minute read-only access, switching and disconnect. Manual link settings stay separate.
+- [x] Fetch workspace pages on demand. Keep temporary credentials in background memory. Pause checks and offer a retry if local disconnection is uncertain.
+- [x] One diagnostic endpoint checks exact Action, Resource, Error, View and Long Task IDs only upon request.
+- [x] Distinguish pending visibility, denial, expiry, incomplete queries and rate limits. Support bounded, cancellable retries.
+- [x] Isolated Chrome tests matched all five types after all console tabs closed and the console frontend went offline. Checks also succeeded after the worker restarted. Tests used a real SDK, Redis and query permission processing with a synthetic member and lookup store.
+- [ ] Verify cross-site intake, duplicate App IDs, membership policies, storage, audit delivery, metering and regression on a registered test deployment. Check distribution IDs for Chrome and Edge before release.
 
 ### v0.12.0 · Understand the impact of an error
 
@@ -60,14 +61,15 @@ Test errors spanning releases, missing maps, unavailable traces and recordings, 
 
 Verify the submission matches the preview, access restrictions hold and expired invitations cannot start a session. Evaluate the current SDK subscription before adding SDK features.
 
-### v1.0.0 · Complete the local troubleshooting workflow
+### First phase · Extension-only troubleshooting (implemented, unreleased)
 
-- [ ] **Page performance** should show available LCP, INP, CLS and long tasks alongside nearby actions and requests. Explain unavailable metrics.
-- [ ] **Business errors** should use opt-in, per-site rules such as `success == false` on readable responses already approved for capture, even for HTTP 200. Preserve the HTTP status and show the matching rule.
-- [ ] **A unified timeline** should distinguish exact ID matches from events that simply happened near one another.
-- [ ] **Redacted reports** should offer preview and optional Guance links. Local export must work without an SDK or connection.
+- [x] **Page performance** reads LCP, INP, CLS and long tasks on demand and explains missing samples.
+- [x] **Business errors** use opt-in, per-site rules such as `success == false` on readable responses from request history. The HTTP status and matching rule stay visible.
+- [x] **A unified timeline** distinguishes exact ID matches from events that happened near one another.
+- [x] **Links** open existing Guance event, log, trace, replay, Error Center and app source map pages. Results depend on data and permissions.
+- [x] **Redacted reports** offer a preview and optional Guance links. Local export works without an SDK or connection.
 
-Cover sites without an SDK, disconnected users, uncaptured success bodies, concurrent requests to the same path and unavailable browser metrics.
+See [Analyze a problem](../README.en.md#analyze-a-problem) and the [Testing demo](../demo/testing/README.md#排障分析). Isolated Chrome tests covered no SDK, no connection, concurrent requests to the same path, unavailable previews and both languages. The order demo used npm 3.3.28 to verify business errors, HTTP 503, a JS exception, a long task and link parameters. This phase adds no cloud lookup or upload endpoints.
 
 ## Keeping this page current
 

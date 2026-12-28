@@ -5,6 +5,7 @@ import { SNAPSHOT_RETENTION_MS } from './snapshots.js'
 import { applyLanguage, locale, pick, t } from './i18n.js'
 import { consoleOrigin, diagnoseRum, guanceLink, rumConsoles, rumViewKey, validWorkspace } from './rum.js'
 import { readDebug, startDebug } from './rum-debug.js'
+import { cloudPanel } from './cloud-panel.js'
 
 const byId = id => document.getElementById(id)
 const settingsToggle = byId('settings-toggle')
@@ -75,6 +76,8 @@ let snapshot = null
 let liveView = newView(followPage)
 let recallActive = false
 let debugActive = false
+let analysisActive = false
+let analysisPane
 let recallView = newView('')
 let savedView
 let busy = false
@@ -376,9 +379,16 @@ function updateGuanceRow(row) {
   }
   if (kind === 'request') {
     add('resource', pick('资源', 'Resources'))
-    if (ids.traceId || scope.traceId) add('trace', pick('APM 链路', 'APM trace'))
   }
-  if (kind === 'error') add('error', pick('错误', 'Errors'))
+  if (ids.traceId || scope.traceId) {
+    add('trace', pick('APM 链路', 'APM trace'))
+    add('logs', pick('关联日志', 'Trace logs'))
+  }
+  if (kind === 'error') {
+    add('error', pick('错误', 'Errors'))
+    add('error_center', pick('错误中心 · 同期', 'Error Center · time range'))
+    add('sourcemap', pick('应用 Source Map', 'App source maps'))
+  }
   add('session')
   add('view')
   if (ids.actionId) add('action')
@@ -387,9 +397,13 @@ function updateGuanceRow(row) {
   shortcuts.append(element('p', 'hint', pick(
     '回放定位到' + replayTime + ' 10 秒，需有录制数据和查看权限。',
     'Replay seeks to 10 s ' + replayTime + '. A recording and access are required.')))
+  if (kind === 'error') shortcuts.append(element('p', 'hint', pick(
+    '在原始错误详情查看还原堆栈，需匹配版本的 Source Map。错误中心仅按时间和 RUM 来源筛选。',
+    'Open the original error to see mapped frames if a matching source map exists. Error Center filters by time and RUM source.')))
 }
 
 function refreshGuanceRows() {
+  refreshCloud()
   // Filters and mode switches detach cards without discarding them.
   for (const view of [liveView, recallView, savedView]) {
     if (!view) continue
@@ -400,6 +414,9 @@ function refreshGuanceRows() {
   }
   const diagnostic = byId('rum-result').querySelector('.guance-row')
   if (diagnostic) updateGuanceRow(diagnostic)
+  if (analysisPane) {
+    for (const row of byId('analysis').querySelectorAll('.guance-row')) updateGuanceRow(row)
+  }
   for (const event of debugging?.events ?? []) {
     const row = event.card?.querySelector('.guance-row')
     if (row) updateGuanceRow(row)
@@ -1214,6 +1231,15 @@ function renderTimeline(events, view) {
 const suspendedDebug = new Map()
 let debugging
 let debugNotice
+const cloud = cloudPanel(byId('cloud-checks'), ts => clock.format(ts))
+function refreshCloud(relabel) {
+  if (!cloud.enabled) return
+  const active = debugActive && !byId('live').hidden && debugging?.ready && !snapshot
+  if (!active || !lastRum?.ids) return cloud.clear()
+  const key = debugging.origin + '/' + lastRum.ids.appId
+  const saved = guanceTarget({ origin: debugging.origin, ids: lastRum.ids, key })
+  cloud.update(debugging, lastRum, saved.workspace, relabel)
+}
 const debugList = byId('debug-events')
 const debugType = byId('debug-type')
 const debugSearch = byId('debug-search')
@@ -1221,6 +1247,7 @@ const debugTypes = { view: 'View', action: 'Action', resource: 'Resource', error
 
 function renderDebugStatus() {
   const live = !!debugging?.ready
+  refreshCloud()
   byId('rum-debug-tab').classList.toggle('enabled', live)
   byId('debug-intro').hidden = live
   byId('debug-live').hidden = !live
@@ -1237,7 +1264,9 @@ function renderDebugStatus() {
       (receivedAt ? pick(' · 最近收到 ', ' · Last received ') + formatClockMs(receivedAt) : '')
     const http = lastRum?.http
     const result = http ? 'HTTP ' + http : http === 0 ? pick('状态不可见', 'status hidden') : pick('未观察到', 'not observed')
-    byId('debug-intake').textContent = pick('最近批次上报 ' + result + '，单条入库请到观测云核对。',
+    byId('debug-intake').textContent = !byId('cloud-checks').hidden ?
+      pick('最近批次上报 ' + result + ' · 单条事件需单独核验', 'Last batch · ' + result + '. Check individual events separately.') :
+      pick('最近批次上报 ' + result + '，单条入库请到观测云核对。',
       'Last batch · ' + result + '. Check Guance for individual events.')
     byId('debug-clear').disabled = !events.length
     return
@@ -1302,6 +1331,7 @@ function debugCard(event) {
     if (ids) {
       const kind = type === 'resource' ? 'request' : type
       const at = type === 'resource' ? date + (ms || 0) : date
+      cloud.addRow(body, event)
       body.append(guanceRow(current.origin, ids, date, kind, at, event.traceId))
     }
     if (event.fields.length) {
@@ -1324,6 +1354,7 @@ function debugCard(event) {
 }
 
 function renderDebugEvents(relabel = false) {
+  if (relabel) refreshCloud(true)
   if (!debugging?.ready) {
     renderDebugStatus()
     return
@@ -1418,7 +1449,10 @@ async function receiveDebug(session, clear = false) {
   if (batch) appendDebug(session, batch)
   if (session !== debugging) return
   if (!batch) return stopDebug('changed')
-  if (batch.events.length) renderDebugEvents()
+  if (batch.events.length) {
+    renderDebugEvents()
+    analysisPane?.notify()
+  }
   // Reuse the page's intake observer. Idle sessions don't need periodic scans
   // of the full Resource Timing buffer.
   if (batch.intakeChanged) session.recheck = true
@@ -1470,6 +1504,7 @@ byId('debug-start').addEventListener('click', () => {
 })
 byId('debug-clear').addEventListener('click', () => {
   if (!debugging?.ready) return
+  cloud.clear()
   debugList.replaceChildren()
   debugging.events = []
   debugging.lost = 0
@@ -1485,11 +1520,44 @@ window.addEventListener('pagehide', () => {
   stopDebug()
 })
 
-function switchMode(recall, anchor, debug = false) {
-  if (busy || snapshot || !current.enabled || (recall === recallActive && debug === debugActive)) return
-  if (!debugActive) activeView().scroll = window.scrollY
+// The analysis view is a point-in-time read. No new background listeners,
+// body inspection or timing probes run while the user is in other views.
+function closeAnalysis() {
+  analysisActive = false
+  analysisPane?.close()
+  analysisPane = undefined
+  byId('analysis').hidden = true
+}
+
+async function openAnalysis() {
+  const host = byId('analysis')
+  host.textContent = pick('正在分析…', 'Analyzing…')
+  try {
+    const { createAnalysis } = await import('./analysis-panel.js')
+    if (!analysisActive || analysisPane) return
+    analysisPane = createAnalysis(host, {
+      message, element, icon, stepText, formatClockMs, formatDuration, feedback, downloadMarkdown,
+      current: () => current, debug: () => debugging, documentId: () => lastRum?.documentId,
+      showRecall: () => switchMode(true), guanceRow, rumFields, rumRows,
+      target: ids => guanceTarget({ origin: current.origin, ids, key: current.origin + '/' + ids.appId })
+    })
+    await analysisPane.load()
+  } catch {
+    if (analysisActive) host.textContent = pick('分析暂不可用，请重新打开此标签。', 'Reopen this tab to retry analysis.')
+  }
+}
+
+function switchMode(recall, anchor, mode = '') {
+  const debug = mode === 'debug'
+  const analysis = mode === 'analysis'
+  if (busy || snapshot || !current.enabled ||
+      (recall === recallActive && debug === debugActive && analysis === analysisActive)) return
+  if (!debugActive && !analysisActive) activeView().scroll = window.scrollY
+  if (analysisActive) closeAnalysis()
   recallActive = recall
   debugActive = debug
+  analysisActive = analysis
+  refreshCloud()
   if (anchor) recallView = { ...newView(''), anchor }
   if (!recall) {
     releaseCards(recallView)
@@ -1500,18 +1568,23 @@ function switchMode(recall, anchor, debug = false) {
   showSettings(false)
   feedback('')
   renderRecords()
-  const tab = byId(debug ? 'rum-debug-tab' : recall ? 'recall-tab' : 'incidents-tab')
+  const tab = byId(selectedTab())
   tab.focus({ preventScroll: true })
   // On re-entry the timeline has no rows until the worker returns its data.
   if (recall) recallView.restoreScroll = true
-  else window.scrollTo(0, debug ? 0 : liveView.scroll)
+  else window.scrollTo(0, debug || analysis ? 0 : liveView.scroll)
+  if (analysis) {
+    void openAnalysis()
+    return
+  }
   if (debug) void checkRum()
   void refresh()
 }
 
 byId('incidents-tab').addEventListener('click', () => switchMode(false))
 byId('recall-tab').addEventListener('click', () => switchMode(true))
-byId('rum-debug-tab').addEventListener('click', () => switchMode(false, null, true))
+byId('analysis-tab').addEventListener('click', () => switchMode(false, null, 'analysis'))
+byId('rum-debug-tab').addEventListener('click', () => switchMode(false, null, 'debug'))
 byId('mode-tabs').addEventListener('keydown', event => {
   if (!['Home', 'End', 'ArrowLeft', 'ArrowRight'].includes(event.key)) return
   event.preventDefault()
@@ -1550,16 +1623,21 @@ byId('clear-window-btn').addEventListener('click', () => {
   clearRecallWindow()
 })
 
+function selectedTab() {
+  return analysisActive ? 'analysis-tab' : debugActive ? 'rum-debug-tab' : recallActive ? 'recall-tab' : 'incidents-tab'
+}
+
 function renderMode(recalling, intro) {
-  const selectedId = debugActive ? 'rum-debug-tab' : recallActive ? 'recall-tab' : 'incidents-tab'
+  const selectedId = selectedTab()
   for (const tab of byId('mode-tabs').children) {
     const selected = tab.id === selectedId
     tab.setAttribute('aria-selected', String(selected))
     tab.tabIndex = selected ? 0 : -1
   }
   byId('rum-debug').hidden = !debugActive || !!snapshot
-  byId('records').hidden = debugActive && !snapshot
-  if (debugActive && !snapshot) return
+  byId('analysis').hidden = !analysisActive || !!snapshot
+  byId('records').hidden = (debugActive || analysisActive) && !snapshot
+  if ((debugActive || analysisActive) && !snapshot) return
   const liveRecall = !snapshot && recallActive
   list.hidden = recalling
   byId('recall-events').hidden = !recalling || intro
@@ -1599,6 +1677,7 @@ function renderRecords() {
   const recalling = snapshot ? !!snapshot.recall : recallActive
   const intro = !snapshot && recallActive && !state.recallEnabled
   renderMode(recalling, intro)
+  if (analysisActive && !snapshot) return
   if (debugActive && !snapshot) {
     renderDebugStatus()
     return
@@ -1767,6 +1846,9 @@ function render(state) {
   const moved = current.page !== state.page
   const reset = changed || state.enabled !== current.enabled
   const recheck = reset || moved || state.paused !== current.paused
+  if (analysisActive && (reset || state.paused !== current.paused || state.recallEnabled !== current.recallEnabled)) {
+    closeAnalysis()
+  }
   // The SDK can initialize or change apps/sessions without navigating.
   const newRum = lastRum && ['events', 'recallEvents'].some(key => {
     const latest = state[key]?.[0]
@@ -1982,6 +2064,8 @@ function renderHistoryToggle() {
 }
 
 function showView(view) {
+  if (view !== 'live' && analysisActive) closeAnalysis()
+  if (view !== 'live') cloud.clear()
   list.replaceChildren()
   timeline.replaceChildren()
   byId('history').hidden = view !== 'history'
@@ -2402,6 +2486,7 @@ function relabelCards(view, state) {
 
 function changeLanguage(preference) {
   if (!setLanguage(preference)) return
+  analysisPane?.relabel()
   renderDebugEvents(true)
   if (lastRum) renderRum(lastRum)
   feedback('')
@@ -2458,6 +2543,10 @@ chrome.tabs.onUpdated.addListener((tabId, change) => {
   const saved = suspendedDebug.get(tabId)
   if (saved && (change.discarded || (change.url && new URL(change.url).origin !== saved.origin))) forgetDebug(tabId)
   if (tabId === current.tabId && (change.url || change.status)) scheduleRefresh()
+  if (analysisActive && tabId === current.tabId) {
+    if (change.status === 'loading' || change.discarded) closeAnalysis()
+    else if (change.url) analysisPane?.notify()
+  }
   if (tabId === current.tabId && change.status === 'complete') void checkRum(true)
 })
 chrome.runtime.onMessage.addListener(message => {
@@ -2467,6 +2556,12 @@ chrome.runtime.onMessage.addListener(message => {
   }
 })
 chrome.storage.onChanged.addListener((changes, area) => {
+  if (analysisPane && area === 'session') {
+    const trail = changes.actionTrails
+    const last = data => data?.[current.tabId]?.steps?.at(-1)?.timestamp
+    if (changes['tab:' + current.tabId] || (trail && last(trail.oldValue) !== last(trail.newValue)) ||
+        Object.keys(changes).some(key => key.startsWith('recall:' + current.tabId + ':'))) analysisPane.notify()
+  }
   if (area === 'local' && changes.sites) {
     for (const [tabId, session] of suspendedDebug) {
       if (!changes.sites.newValue?.[session.origin]) forgetDebug(tabId)

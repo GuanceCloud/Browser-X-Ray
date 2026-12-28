@@ -1,3 +1,5 @@
+import { sites } from './cloud-sites.js'
+
 // Page code and bridge messages are untrusted. Never spread an SDK context
 // into an event: it can also contain URLs, query parameters and referrers.
 const valid = id => typeof id === 'string' && /^[a-zA-Z0-9_][a-zA-Z0-9._:-]{0,127}$/.test(id)
@@ -61,6 +63,11 @@ export const rumConsoles = new Map([
   ['https://za1-openway.guance.com', 'https://za1-console.guance.com'],
   ['https://id1-openway.guance.com', 'https://id1-console.guance.com']
 ])
+for (const site of sites) {
+  for (const intake of site.intakes) {
+    if (!rumConsoles.has(intake)) rumConsoles.set(intake, site.console)
+  }
+}
 const publicConsoles = new Set(rumConsoles.values())
 
 export function consoleOrigin(value) {
@@ -92,14 +99,29 @@ export function guanceLink(site, workspace, context, timestamp, target = 'sessio
   if (!ids || !Number.isFinite(timestamp)) return url.href
   const at = Math.floor(timestamp)
   const scope = { w: workspace, workspaceUUID: workspace }
-  if (target === 'trace') {
+  if (target === 'trace' || target === 'logs') {
     const id = ids.traceId || traceId
     if (!valid(id) || /^0+$/.test(id)) return
-    url.pathname = '/tracing/link/all'
+    const logs = target === 'logs'
+    url.pathname = logs ? '/logIndi/log/all' : '/tracing/link/all'
     url.search = new URLSearchParams({
-      ...scope, classic: 'tracing', time: [Math.max(0, at - 300_000), at + 300_000].join(','),
+      ...scope, ...(logs ? { lak: 'LogIndi', activeName: 'Log', classic: 'logging', source: '*' } : { classic: 'tracing' }),
+      time: [Math.max(0, at - 300_000), at + 300_000].join(','),
       query: queryFor('trace_id', id)
     })
+    return url.href
+  }
+  // A RUM error ID is neither an issue UUID nor a source map ID.
+  if (target === 'error_center') {
+    url.pathname = '/error/list'
+    url.search = new URLSearchParams({
+      ...scope, source: 'rum', time: [Math.max(0, at - 300_000), at + 300_000].join(',')
+    })
+    return url.href
+  }
+  if (target === 'sourcemap') {
+    url.pathname = '/rum/sourcemap/' + encodeURIComponent(ids.appId)
+    url.search = new URLSearchParams(scope)
     return url.href
   }
   if (target === 'replay') {
@@ -131,14 +153,14 @@ export function guanceLink(site, workspace, context, timestamp, target = 'sessio
 
 // Executed in the top document only. A probe must never start a session,
 // change sampling, enable replay or return the site's SDK configuration.
-function inspectPage(origin, knownIntakes) {
+function inspectPage(origin, knownIntakes, debugOwner) {
   if (location.origin !== origin) return
   try {
     const sdk = window.DATAFLUX_RUM
     if (!sdk) return { status: 'absent' }
     if (typeof sdk.getInternalContext !== 'function') return { status: 'pending' }
     const hook = window[Symbol.for('browser-x-ray.responses')]
-    if (!hook?.rumContext) return
+    if (!hook?.rumContext || (debugOwner && (hook.debug?.owner !== debugOwner || sdk.getDebugSession?.() !== true))) return
     const result = { status: 'detected', ids: hook.rumContext(true) }
     try {
       const version = sdk.sdkVersion ?? sdk.version ?? sdk.VERSION
@@ -170,10 +192,10 @@ function inspectPage(origin, knownIntakes) {
   }
 }
 
-export async function diagnoseRum(tabId, origin) {
+export async function diagnoseRum(tabId, origin, debugOwner) {
   try {
     const [frame] = await chrome.scripting.executeScript({
-      target: { tabId }, world: 'MAIN', func: inspectPage, args: [origin, [...rumConsoles.keys()]]
+      target: { tabId }, world: 'MAIN', func: inspectPage, args: [origin, [...rumConsoles.keys()], debugOwner ?? null]
     })
     const data = frame?.result
     if (data?.status === 'absent' || data?.status === 'pending') return { status: data.status }

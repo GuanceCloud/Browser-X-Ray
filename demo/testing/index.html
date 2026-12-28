@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>雾屿咖啡 · 订单工作台</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="/style.css">
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <header><div class="bar">
+    <div class="brand">
+      <svg viewBox="0 0 40 40" aria-hidden="true" fill="none"><rect width="40" height="40" rx="12" fill="#254f42"/><path d="M9 16h18v5a9 9 0 0 1-18 0zm18 1h2a4 4 0 1 1-2 8M14 12q-1-2 1-4m5 4q-1-2 1-4M9 32h19" stroke="#f4edc9" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      雾屿咖啡
+    </div>
+    <span class="site">Testing</span><code id="application-id"></code>
+  </div></header>
+  <main>
+    <div class="heading">
+      <div><p class="eyebrow">门店工作台</p><h1>今日订单 <span id="total">0</span></h1></div>
+      <div class="actions">
+        <button id="search"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M17 8a7 7 0 1 0-1 6M17 3v5h-5"/></svg>查询订单</button>
+        <button class="primary" id="create"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 3v14M3 10h14"/></svg>新建订单</button>
+      </div>
+    </div>
+    <section aria-label="订单列表">
+      <nav id="filters" aria-label="订单状态"><button aria-pressed="true">全部</button><button aria-pressed="false">制作中</button><button aria-pressed="false">待取餐</button><button aria-pressed="false">已完成</button></nav>
+      <table>
+        <thead><tr><th>订单号</th><th>商品</th><th>金额</th><th>状态</th><th>操作</th></tr></thead>
+        <tbody id="orders"></tbody>
+      </table>
+      <p id="empty" hidden>暂无符合条件的订单</p>
+      <p id="result" role="status">正在读取本机订单…</p>
+    </section>
+    <section class="checks" aria-label="RUM 验收">
+      <div class="line"><h2>RUM 验收</h2><span id="sdk" role="status">等待 SDK</span></div>
+      <p>在 Browser X-Ray 开始 RUM 调试，连接观测云。关闭控制台后，再操作订单或触发以下场景。</p>
+      <div class="actions">
+        <button id="coupon">模拟优惠失效 <small>200</small></button>
+        <button id="checkout">模拟结算失败 <small>503</small></button>
+        <button id="error">触发小票异常 <small>JS</small></button>
+        <button id="report">生成慢报表 <small>120 ms</small></button>
+      </div>
+    </section>
+    <footer>模拟订单仅保存在本机内存。RUM 事件与采样命中的会话回放将上报至 Testing。入库结果以插件核验为准。</footer>
+  </main>
+  <template id="row">
+    <tr>
+      <td class="id"></td>
+      <td><span class="item"></span> <span class="count"></span></td>
+      <td class="price"></td>
+      <td><span class="status"></span></td>
+      <td><button></button></td>
+    </tr>
+  </template>
+</body>
+</html>

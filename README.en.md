@@ -64,6 +64,18 @@ If you see this message after clicking **Enable request history for this site**,
 2. Open `chrome://extensions` in Chrome or `edge://extensions` in Edge. Find **Browser X-Ray** and click **Reload** (↻). If you don't see the button, turn on **Developer mode**.
 3. Return to the site, reopen the side panel, and select **Request history** → **Enable request history for this site**. The panel should say “Request history enabled for this site.” Repeat an action that sends a request and check that the new request appears in the list.
 
+## Analyze a problem
+
+These features are in the current source and test packages. The public v0.10.0 ZIP predates them. Enable capture on the site and open **Analyze**. Reproduce the issue and choose **Refresh** in the panel. You can keep reading a snapshot while new events arrive. Leaving this view releases the analysis.
+
+1. **Timeline** shows retained actions, requests, JavaScript errors and long tasks from this site and tab. Requests use their start time, newest first. Enable recent actions for control names, request history for successful calls and RUM debug for SDK events before reproducing the problem. Existing retention limits apply.
+2. **Correlation** uses a shared local record ID or an exact event ID within one region, app, session and view. Expand an entry to filter by a shared Action ID or Trace ID. “Nearby in time” means an action occurred in the preceding two seconds. Proximity does not prove causation. Concurrent requests without a unique match stay separate. Standalone RUM entries can overlap local records.
+3. **Business errors** are off by default. With request history enabled, select a site rule such as `success = false`, `code ≠ 0` or `code ≠ 200`. Rules examine only top-level JSON fields in existing HTTP 200 previews. Use a boolean for `success` or an integer of up to nine digits or its decimal string for `code`. Unavailable, oversized or ambiguous bodies, missing fields and unsupported values are skipped. Matches retain HTTP 200 and the reason. The original request, incident count and badge remain unchanged. Turning off request history clears the rule.
+4. **Page performance** reads the current top document's browser buffers on demand. LCP measures loading, INP responsiveness and CLS layout stability. Interact with the page and refresh the analysis. Missing samples show an explanation. SPA route changes do not reset document metrics. The timeline includes up to 100 recent browser long tasks. Browser and SDK tasks within 1 ms of both start and duration are shown once with an overlap label. Buffers may be partial. These document estimates use [Web Vitals thresholds](https://web.dev/articles/defining-core-web-vitals-thresholds).
+5. **Create report** previews Markdown for up to 100 of the latest matching entries. The default replaces paths, action names and IDs with aliases. It omits bodies, query parameters, custom attributes and raw error text, retaining the error class and selected stack line and column numbers. Optional Guance links appear when a workspace is configured and links are available. Review the site, workspace, app and event IDs before sharing. Copy and download use exactly the previewed text. The extension does not submit the report.
+
+For example, if an HTTP 200 response contains `{"success":false,"code":410}`, select `success = false` and filter by **Business**. Local analysis and export work without a RUM SDK or cloud connection.
+
 ## Link records to Guance Web RUM
 
 ### Configure the Browser SDK
@@ -169,6 +181,15 @@ Debugging is off by default. It leaves sampling, replay and `beforeSend` unchang
 
 If the same Fetch response, XHR or error object uniquely matches an event in the same app, session and view, its event ID is added to the record and to request history if enabled. Matched IDs stay with the original records after debugging stops. Custom attribute previews are never included in snapshots or reports.
 
+### Check an individual event in the panel
+
+**Available in registered test builds only.** Public v0.10.0 and standard packages have no cloud controls. Use the same Browser SDK that supports live debugging. The site administrator must first [register the site and extension](docs/guance-connection.en.md).
+
+1. On the business website, start **RUM debug**. When the extension detects a single registered intake site, select **Connect Guance**.
+2. Sign in on the Guance consent page and choose a workspace. The first page lists up to 100 workspaces. Select **Load More** to see the next page. Check the account, site and application, then select **Allow for 15 minutes**. You can close every console tab once connected. Your link preferences stay unchanged.
+3. Expand a View, Action, Resource, Error or Long Task with an exact ID and select **Check in Guance**. A match offers **View event** in the authorized workspace. A View match confirms visibility of the view, not a particular update.
+4. **Not found yet** may reflect a delay or restricted visibility. The extension can retry once each at 15, 45 and 90 seconds after the first click. Stop at any time. Incomplete queries, access denial and expiry are shown separately. Select **Disconnect** to end access or **Switch** to authorize another workspace.
+
 ### Open Guance from your website
 
 On a site using the Guance Web RUM SDK, expand **Web RUM** at the top of the panel or inside a record. You don't need an open Guance tab or an API key.
@@ -192,9 +213,12 @@ After setting a workspace ID, expand **Web RUM** in a record or open a live debu
 | Resources, Errors | Requests offer **Resources** and JavaScript errors offer **Errors**. Both search by View ID within one minute either side of the request start or error. Use the time and path or error message to identify the right result. |
 | Action, Long tasks | **Action** appears when an Action ID is available. **Long tasks** searches the same View ID and time window for stalls. |
 | APM trace | Search the configured Guance site and workspace by Trace ID within five minutes of the request start. Prefer the matched SDK Trace ID, then a valid ID from the request record. A header explicitly marked unsampled is insufficient. The backend must send traces to this workspace. |
+| Trace logs | Filter logs by Trace ID within five minutes on either side of the event. Matching logs and access are required. |
+| Error Center · time range | Filter by RUM source and five minutes on either side of the error. Multiple groups may match. Use **This error** to look up the raw event by Error ID. |
+| App source maps | Open source map management for the app. Check the original error details for mapped frames when a matching version and access are available. |
 | Replay | Seek to ten seconds before the request ended or the error occurred. An existing recording and access are required. The top panel uses the time of the check. |
 
-Only following a link sends the workspace, app, relevant IDs and time to the console. The link excludes the business page path, request parameters, bodies, error stacks and intake tokens. The extension leaves sampling unchanged, never starts recording and never uploads data automatically.
+Standard links send the workspace, app, relevant IDs and time to the console only when you follow them. The link excludes the business page path, request parameters, bodies, error stacks and intake tokens. The extension leaves sampling unchanged, never starts recording and never uploads data automatically.
 
 **Why does View session show no data?** A new view can appear before the session summary. Return to the original tab, expand the same record and click **View** to search by View ID. Try the session again later. If both lists are empty, check the intake site, workspace, application and time range.
 
@@ -283,6 +307,7 @@ The extension can preview text and JSON responses from Fetch or XMLHttpRequest c
 ## Permissions and privacy
 
 - **Website access.** The extension requests HTTP and HTTPS access so it can capture cross-origin API calls. You enable capture separately for each origin. Changing the scheme, host, or port creates a different origin. Cross-origin Fetch and XHR calls from the top-level page are included automatically. Restricting site access in your browser can leave gaps in capture.
+- **Optional cloud checks.** Registered builds use `identity` for consent and `offscreen` to keep an active connection in memory. Connection includes the App ID. Each manual check and its bounded retries send the capability name, event type, event ID and occurrence time to the registered API. The temporary credential stays in background memory. The panel receives a connection summary. Extension storage, snapshots and exports exclude the credential. Closing the console keeps access active. Reconnect after a browser restart, extension reload or expiry. If only local removal is confirmed, remote access may last until expiry. If local removal is uncertain, checks pause. Select **Retry disconnect**.
 - **Live records.** Each tab keeps up to 100 entries in **Records**. **Request history** separately keeps up to **200 requests per tab** from the last **10 minutes**. All sites and tabs share a history budget of about **4 MiB**, so older requests can disappear sooner. Closing a tab clears its temporary records. Restarting the browser or reloading the extension clears all temporary records.
 - **Session storage.** When space runs low, the extension clears older request history entries first, followed by older failure previews and, if needed, the oldest entries in **Records**. If the panel reports a write failure, some entries may be missing. Saved snapshots are unaffected.
 - **Saved snapshots.** Snapshots are stored locally in IndexedDB. They expire after seven days and are cleaned up periodically. The extension does not automatically upload snapshots or store complete sets of request headers. A snapshot includes request bodies only if you select that option when saving from request history. Recorded request URLs contain only the origin and path by default. If you enable URL query parameters in **Request history**, the extension records names and values separately and tries to skip sensitive parameters.
