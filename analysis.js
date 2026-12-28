@@ -1,4 +1,5 @@
 import { rumIds, rumViewKey } from './rum.js'
+import { taskVisible } from './vitals.js'
 
 // Only inspect the existing, redacted, complete recall preview. A missing,
 // redacted or differently typed field is not a business failure.
@@ -39,13 +40,23 @@ function relate(rows) {
   }
   let lastAction
   for (const row of rows) {
-    if (counts.get(row.actionKey) > 1) row.link = 'action'
-    else if (counts.get(row.traceKey) > 1) row.link = 'trace'
+    row.links = []
+    if (counts.get(row.actionKey) > 1) row.links.push('action')
+    if (counts.get(row.traceKey) > 1) row.links.push('trace')
     if (row.kind === 'action') lastAction = row
-    else if (!row.link && lastAction && row.at - lastAction.at <= 2000) {
+    else if (!row.links.length && lastAction && row.at - lastAction.at <= 2000) {
       row.near = { at: lastAction.at, name: lastAction.name, step: lastAction.step }
     }
   }
+}
+
+// An opaque response also reports status 0. Only a browser failure identifies
+// a network error. Use the same wording in the timeline and exported report.
+export function requestStatus({ networkError, status }, pick) {
+  if (networkError === 'net::ERR_ABORTED') return pick('取消', 'Canceled')
+  if (networkError) return pick('网络错误', 'Network error')
+  if (status === 0) return pick('状态不可见', 'Status hidden')
+  if (Number.isInteger(status)) return 'HTTP ' + status
 }
 
 function requestPath(url) {
@@ -108,6 +119,7 @@ export function analyze(state, debug, vitals) {
   for (const event of debug) {
     if (event.reason) continue
     const { type, date: at, name, method, status, ms } = event
+    if (type === 'long_task' && !taskVisible(at, state.taskWindows)) continue
     const kind = type === 'resource' ? 'request' : type
     const ids = rumIds(event.ids)
     const row = { at, kind, name, method, status, ms, ids, traceId: ids?.traceId || event.traceId, source: 'rum' }
@@ -133,7 +145,7 @@ export function analyze(state, debug, vitals) {
   rows.sort((a, b) => a.at - b.at || Number(b.kind === 'action') - Number(a.kind === 'action'))
   for (const row of rows) {
     row.issue = row.kind === 'error' || !!row.business || (row.kind === 'request' &&
-      row.networkError !== 'net::ERR_ABORTED' && (!!row.networkError || row.status >= 400 || row.status === 0))
+      row.networkError !== 'net::ERR_ABORTED' && (!!row.networkError || row.status >= 400))
   }
   relate(rows)
   return { rows: rows.reverse(), vitals, rule, checked, skipped }

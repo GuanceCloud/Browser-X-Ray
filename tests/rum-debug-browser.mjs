@@ -282,6 +282,175 @@ test('SDK events wake the panel even when its own timers are throttled', async t
   assert.equal(await panel.locator('.debug-event').count(), 1)
 })
 
+test('hidden debug lists do no DOM work and catch up on return, including from saved snapshots', async t => {
+  const { app, panel } = await open(t, page => page.evaluate(mockSdk))
+  await panel.click('#rum-debug-tab')
+  await panel.click('#debug-start')
+  await panel.locator('#debug-live').waitFor()
+  await app.evaluate(() => window.emit('keep-open'))
+  await panel.locator('.debug-event summary').click()
+  await panel.selectOption('#debug-type', 'action')
+  await panel.click('#analysis-tab')
+  await panel.locator('#analysis-list summary').first().waitFor()
+  await panel.evaluate(() => {
+    window.listWrites = 0
+    const observer = new MutationObserver(() => window.listWrites++)
+    for (const id of ['debug-events', 'debug-empty', 'debug-count']) {
+      observer.observe(document.getElementById(id), { childList: true, subtree: true })
+    }
+  })
+  await app.evaluate(() => { for (let i = 0; i < 20; i++) window.emit('background-' + i) })
+  await panel.locator('#analysis-refresh.new').waitFor()
+  await panel.click('#analysis-refresh')
+  await panel.locator('#analysis-list summary', { hasText: 'background-19' }).waitFor()
+  assert.equal(await panel.evaluate(() => window.listWrites), 0)
+  await panel.click('#rum-debug-tab')
+  assert.equal(await panel.locator('#debug-events .debug-event').count(), 21)
+  assert.equal(await panel.inputValue('#debug-type'), 'action')
+  assert.match(await panel.locator('.debug-event[open]').innerText(), /keep-open/)
+  await panel.click('#history-toggle')
+  await panel.locator('#history').waitFor()
+  await panel.evaluate(() => { window.listWrites = 0 })
+  await app.evaluate(() => { for (let i = 0; i < 105; i++) window.emit('recent-' + i) })
+  await panel.waitForTimeout(550)
+  assert.equal(await panel.evaluate(() => window.listWrites), 0)
+  await panel.click('#history-toggle')
+  await panel.locator('#debug-count').filter({ hasText: '已移除 26' }).waitFor()
+  assert.equal(await panel.locator('.debug-event').count(), 100)
+  assert.match(await panel.locator('#debug-events').innerText(), /recent-104/)
+  assert.doesNotMatch(await panel.locator('#debug-events').innerText(), /keep-open|background-/)
+})
+
+test('hidden debugging forwards a matched resource before a quick reload, even behind a queued action', async t => {
+  const { app, panel } = await open(t, page => page.evaluate(mockSdk))
+  await panel.click('#recall-tab')
+  await panel.click('#enable-recall')
+  await panel.locator('#recall-controls').waitFor()
+  await panel.click('#rum-debug-tab')
+  await panel.click('#debug-start')
+  await panel.locator('#debug-live').waitFor()
+  await panel.click('#analysis-tab')
+  await panel.locator('#analysis-refresh:enabled').waitFor()
+  // Finish the first foreground read so the next batch starts hidden.
+  await app.evaluate(() => window.emit('warmup'))
+  await panel.locator('#analysis-refresh.new').waitFor()
+  await panel.click('#incidents-tab')
+  await app.evaluate(async () => {
+    const response = await fetch('/api/failed-before-reload')
+    window.emit('checkout')
+    window.listener({
+      type: 'resource', date: Date.now(), id: 'before-reload-id', status: response.status,
+      appId: 'shop', sessionId: 'same', viewId: 'orders'
+    }, value => value === response)
+    // Reload between the normal 24 ms delivery and the deferred 400 ms batch.
+    await new Promise(resolve => setTimeout(resolve, 180))
+  })
+  await app.reload()
+  await panel.locator('#events .rum', { hasText: 'before-reload-id' }).waitFor({ state: 'attached' })
+  await panel.click('#recall-tab')
+  await panel.locator('#recall-events .rum', { hasText: 'before-reload-id' }).waitFor({ state: 'attached' })
+})
+
+test('SPA navigation preserves analysis filters and the open report, a new document clears both', async t => {
+  const { app, panel } = await open(t)
+  const preview = panel.locator('#analysis-preview textarea')
+  for (const paused of [false, true]) {
+    if (paused) {
+      await panel.click('#pause-capture')
+      await panel.locator('#pause-capture[title="继续采集"]').waitFor()
+      await app.evaluate(() => {
+        window.sdkReads = 0
+        window.DATAFLUX_RUM = { getInternalContext() { window.sdkReads++ } }
+      })
+    }
+    await panel.click('#analysis-tab')
+    await panel.click('[data-filter=issue]')
+    for (const op of ['pushState', 'replaceState', 'hash']) {
+      await panel.click('#analysis-report')
+      const text = await preview.inputValue()
+      await app.evaluate(op => {
+        if (op === 'hash') location.hash = '#/cart'
+        else history[op]({}, '', op === 'pushState' ? '/cart' : '/checkout')
+      }, op)
+      await panel.locator('#analysis-refresh.new').waitFor()
+      assert.equal(await preview.inputValue(), text)
+      assert.equal(await panel.locator('[data-filter=issue]').getAttribute('aria-pressed'), 'true')
+      if (op !== 'hash') {
+        await panel.keyboard.press('Escape')
+        await panel.click('#analysis-refresh')
+        await panel.locator('#analysis-refresh:not(.new):enabled').waitFor()
+      }
+    }
+    if (paused) assert.equal(await app.evaluate(() => window.sdkReads), 0)
+    await app.reload()
+    await panel.locator('#incidents-tab[aria-selected=true]').waitFor()
+    assert.equal(await preview.count(), 0)
+    assert.equal(await panel.locator('#analysis').textContent(), '')
+  }
+})
+
+test('a request can be filtered independently by action and by trace', async t => {
+  const { app, panel } = await open(t, page => page.evaluate(mockSdk))
+  await panel.click('#rum-debug-tab')
+  await panel.click('#debug-start')
+  await panel.locator('#debug-live').waitFor()
+  await app.evaluate(() => {
+    const resource = (id, actionId, traceId) => window.listener({
+      appId: 'shop', sessionId: 'same', viewId: 'orders', type: 'resource', date: Date.now(),
+      id, name: '/' + id, status: 200, actionId, traceId
+    })
+    resource('first', 'cart', 'trace-a')
+    resource('second', 'cart', 'trace-b')
+    resource('third', 'checkout', 'trace-a')
+  })
+  await panel.locator('#debug-count').filter({ hasText: '已采集 3' }).waitFor()
+  await panel.click('#analysis-tab')
+  const requests = panel.locator('#analysis-list [data-kind=request]')
+  const first = requests.filter({ hasText: '/first' })
+  for (const [key, name] of [['Action', '/second'], ['Trace', '/third']]) {
+    await first.locator('summary').click()
+    assert.equal(await panel.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true)
+    await first.getByText('只看相同 ' + key + ' ID').click()
+    assert.deepEqual((await requests.locator('.analysis-name').allTextContents()).sort(), ['/first', name])
+    await panel.locator('.analysis-filters .analysis-text').click()
+  }
+})
+
+test('browser long tasks during a pause stay out of the timeline and Markdown after resume', async t => {
+  const { app, panel } = await open(t)
+  const task = async ms => {
+    await app.evaluate(ms => {
+      document.querySelector('button').onclick = () => {
+        const start = performance.now()
+        while (performance.now() - start < ms) { /* one controlled browser long task */ }
+      }
+    }, ms)
+    await app.click('button')
+    return app.evaluate(ms => {
+      const observer = new PerformanceObserver(() => {})
+      observer.observe({ type: 'longtask', buffered: true })
+      const entry = observer.takeRecords().findLast(item => item.duration >= ms)
+      observer.disconnect()
+      return new Date(performance.timeOrigin + entry.startTime).toISOString()
+    }, ms)
+  }
+  const before = await task(80)
+  await panel.click('#pause-capture')
+  await panel.locator('#pause-capture[title="继续采集"]').waitFor()
+  const paused = await task(215)
+  await panel.click('#pause-capture')
+  await panel.locator('#pause-capture[title="暂停采集"]').waitFor()
+  const after = await task(125)
+  await panel.click('#analysis-tab')
+  await panel.click('[data-filter=long]')
+  await panel.click('#analysis-report')
+  const report = await panel.locator('#analysis-preview textarea').inputValue()
+  assert.ok(report.includes(before) && report.includes(after))
+  assert.ok(!report.includes(paused))
+  assert.equal(await panel.locator('#analysis-list [data-kind=long_task]').count(),
+    (report.match(/ · 长任务 · /g) || []).length)
+})
+
 // Run against an actual local production build with XRAY_RUM_SDK=/.../dataflux-rum.js.
 // The extension itself never bundles, downloads or initializes the customer's SDK.
 async function initSdk(app) {
@@ -306,6 +475,35 @@ async function initSdk(app) {
 if (sdkBundle) {
   test('Browser SDK and X-Ray agree on event IDs, with no path-based guesses', t => checkSdk(t, false))
   test('Browser SDK and X-Ray also agree when capture starts after SDK init', t => checkSdk(t, true))
+  test('a real opaque HTTP 200 is neutral and hidden debugging still links failed requests', async t => {
+    const { app, panel } = await open(t, initSdk)
+    await panel.click('#rum-debug-tab')
+    await panel.click('#debug-start')
+    await panel.locator('#debug-live').waitFor()
+    assert.deepEqual(await app.evaluate(async () => {
+      const response = await fetch('https://cdn.test/opaque', { mode: 'no-cors' })
+      return [response.type, response.status]
+    }), ['opaque', 0])
+    const resource = panel.locator('.debug-event', { hasText: '/opaque' })
+    await resource.getByText('状态不可见').waitFor()
+    assert.equal(await resource.locator('.debug-failed').count(), 0)
+    await panel.click('#analysis-tab')
+    const row = panel.locator('#analysis-list [data-kind=request]', { hasText: '/opaque' })
+    await row.getByText('状态不可见').waitFor()
+    assert.equal(await row.evaluate(el => el.classList.contains('issue')), false)
+    await panel.click('#analysis-report')
+    const text = await panel.locator('#analysis-preview textarea').inputValue()
+    assert.match(text, /状态不可见/)
+    assert.doesNotMatch(text, /网络错误/)
+    await panel.keyboard.press('Escape')
+    await panel.click('#incidents-tab')
+    assert.equal(await app.evaluate(async () => (await fetch('/api/failed-hidden')).status), 500)
+    await app.waitForFunction(() => window.observed.some(e => e.path === '/api/failed-hidden'))
+    const id = await app.evaluate(() => window.observed.find(e => e.path === '/api/failed-hidden').id)
+    await panel.locator('#events .rum', { hasText: id }).waitFor({ state: 'attached' })
+    await panel.click('#rum-debug-tab')
+    await panel.locator('.debug-event', { hasText: '/api/failed-hidden' }).waitFor()
+  })
 }
 
 async function checkSdk(t, sdkFirst) {

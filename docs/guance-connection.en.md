@@ -2,7 +2,13 @@
 
 [User guide](../README.en.md#check-an-individual-event-in-the-panel) · [Progress and roadmap](roadmap.en.md) · [简体中文](guance-connection.md)
 
-**Local integration build, December 25, 2026. Unreleased.** The standard package keeps local troubleshooting, live debugging and links to Guance. Only registered test builds offer **Connect Guance**. A Browser SDK that already supports live debugging needs no new settings.
+**Updated December 28, 2026.** The standard v0.10.2 build supports local installation checks, troubleshooting, live debugging and links to Guance. Only registered test builds offer **Connect Guance** and cloud event checks. A Browser SDK that already supports live debugging needs no new settings.
+
+## Open the debugging guide in the console
+
+On Web RUM pages with browser debugging configured, both standard and registered builds can respond to a local installation check. When the console detects the extension, the guide starts with workspace setup. The check only signals availability. It passes no account, application or workspace details and neither starts capture nor grants access to cloud event checks.
+
+Return to the guide after installation to check again. If you still see the download button, make sure the extension supports detection and has access to the console, then refresh the page. Detection covers built-in Guance consoles, consoles configured in registered builds, Testing and local development.
 
 ## Use on a business website
 

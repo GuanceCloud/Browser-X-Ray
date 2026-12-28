@@ -4,7 +4,7 @@ import { appendRecall, listRecall, clearRecall, expireRecall, linkRecall } from 
 import { saveEvents } from './session.js'
 import { registerNetwork, isSlowRequest, SLOW_REQUEST_MS, SLOW_THRESHOLDS } from './network.js'
 import { configureResponses, readResponse, requestPageContext, redactText } from './responses.js'
-import { attachRumId, rumContext, rumIds, rumViewKey, validDebugKey } from './rum.js'
+import { attachRumId, rumConsoles, rumContext, rumIds, rumViewKey, validDebugKey } from './rum.js'
 import { saveSnapshot, listSnapshots, getSnapshot, deleteSnapshot, expireSnapshots, updateSnapshotNote } from './snapshots.js'
 import { restoreTrails, rememberStep, trailAt, forgetTrails, expireTrails } from './trails.js'
 
@@ -476,6 +476,7 @@ async function panelMessage(message) {
       queryEnabled: enabled && !!recallSites[origin]?.querySince,
       ...(message.analysis && enabled && {
         rule: recallSites[origin]?.rule || '',
+        taskWindows: control.taskWindows,
         steps: tracing(tab.id, origin) ? trailAt(tab.id, origin, Date.now()) : []
       }),
       ...(message.includeRecall && { recallEvents: enabled && recallSites[origin] ? await listRecall(tab.id, origin) : [] }),
@@ -530,7 +531,14 @@ async function panelMessage(message) {
     return { ok: true, count }
   } else if (message.type === 'set-paused' && typeof message.paused === 'boolean') {
     if (Boolean(control.paused) !== message.paused) {
-      await updateControls(tab.id, origin, { paused: message.paused, since: Date.now(), recallSince: Date.now() })
+      // The browser keeps long tasks across pauses. Save only alternating start/end
+      // times with the existing control write. Retain 64 completed windows and
+      // the current start, so an older pause can never turn into a visible task.
+      const now = Date.now()
+      const taskWindows = message.paused
+        ? [...(control.taskWindows ?? [0]), now].slice(-128)
+        : [...(control.taskWindows ?? []), now]
+      await updateControls(tab.id, origin, { paused: message.paused, since: now, recallSince: now, taskWindows })
       if (message.paused) {
         traceChecks.delete(tab.id)
         await clearPending({ tabId: tab.id, origin })
@@ -679,7 +687,36 @@ async function reconcilePermissions() {
   await updateAllBadges()
 }
 
+// This listener only answers the console's installation check. It is independent
+// of site recording, including when the user hasn't enabled any sites.
+async function syncConsolePresence(installed) {
+  const origins = new Set([...rumConsoles.values(), ...cloudSites.map(site => site.console),
+    'https://testing-ft2x-saas.dataflux.cn'])
+  const loopback = ['localhost', '127.0.0.1']
+  const script = {
+    id: 'xray-console-presence',
+    matches: [...Array.from(origins, scriptPattern), ...loopback.map(host => '*://' + host + '/*')],
+    excludeMatches: ['*://*/browser-xray/authorize*', '*://*/*/browser-xray/authorize*'],
+    js: ['console-presence.js'],
+    runAt: 'document_start'
+  }
+  const registered = await chrome.scripting.getRegisteredContentScripts({ ids: [script.id] })
+  if (registered.length) await chrome.scripting.updateContentScripts([script])
+  else await chrome.scripting.registerContentScripts([script])
+
+  // Installing from the guide leaves that console tab open.
+  if (!installed) return
+  const tabs = await chrome.tabs.query({ url: script.matches })
+  await Promise.allSettled(tabs.map(tab => {
+    if (!tab.url) return
+    const url = new URL(tab.url)
+    if (consentPaths.includes(url.pathname) || !(origins.has(url.origin) || loopback.includes(url.hostname))) return
+    return chrome.scripting.executeScript({ target: { tabId: tab.id }, files: script.js })
+  }))
+}
+
 function configure(installed = false) {
+  void syncConsolePresence(installed).catch(error => console.warn('Browser X-Ray console:', error.message))
   void chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: true })
   void serialize(async () => {
     await reconcilePermissions()

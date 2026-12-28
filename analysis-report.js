@@ -1,4 +1,5 @@
 import { guanceLink, validWorkspace } from './rum.js'
+import { requestStatus } from './analysis.js'
 
 // Fixed labels and numbered aliases keep free-form page text, URLs and
 // identifiers out of the Markdown. Repeated objects retain the same alias.
@@ -55,14 +56,13 @@ export function report({ rows, vitals, time, pick, target }) {
   ]
   const links = new Map()
   for (const row of [...rows].reverse()) {
-    const { kind, name, step, status, stack, business, ms, method, networkError } = row
+    const { kind, name, step, stack, business, ms, method } = row
     const parts = [new Date(row.at).toISOString(), labels[kind]]
     if (kind === 'request') {
       const verb = /^(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)$/.test(method) ? method : 'HTTP'
       parts.push(verb + ' ' + api(name))
-      if (networkError || status === 0) parts.push(networkError === 'net::ERR_ABORTED'
-        ? pick('取消', 'Canceled') : pick('网络错误', 'Network error'))
-      else if (Number.isInteger(status)) parts.push('HTTP ' + status)
+      const status = requestStatus(row, pick)
+      if (status) parts.push(status)
       if (business) parts.push(pick('业务异常', 'Business failure') + ' (' + business + ')')
     }
     if (kind === 'action') parts.push((labels[step?.action] || 'RUM') + ' ' + controls(step?.label ?? name))

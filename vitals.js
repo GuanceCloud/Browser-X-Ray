@@ -31,10 +31,10 @@ export function readPageTimings(origin) {
 }
 
 function layoutScore(shifts) {
-  let start = 0, last = 0, score = 0, best = 0
+  let start, last, score = 0, best = 0
   for (const [at, value] of shifts) {
     if (!value) continue
-    if (at - last >= 1000 || at - start >= 5000) {
+    if (start == null || at - last >= 1000 || at - start >= 5000) {
       start = at
       score = 0
     }
@@ -56,31 +56,42 @@ function latency({ events, first, count }) {
   return worst[Math.floor(Math.max(count || 0, worst.length) / 50)]
 }
 
-export function summarizeVitals(raw, unavailable = 'unsupported') {
+// Windows are [start, pause, resume, pause, resume, ...]. Classify by the
+// task's start, including for late SDK delivery after resuming capture.
+export function taskVisible(at, windows) {
+  if (!windows) return true
+  for (let i = windows.length - 1; i >= 0; i--) {
+    if (at >= windows[i]) return i % 2 === 0
+  }
+  return false
+}
+
+export function summarizeVitals(raw, unavailable = 'unsupported', taskWindows) {
   if (!raw) return { unavailable, tasks: [] }
   const { paint, hiddenAt, activation = 0, shifts, events, tasks, originTime } = raw
   const last = paint?.filter(at => at >= activation && (hiddenAt == null || at < hiddenAt)).at(-1)
   const lcp = last == null ? undefined : Math.round(last - activation)
   const inp = events && latency(raw)
+  const visible = taskWindows ? tasks?.filter(([start]) => taskVisible(originTime + start, taskWindows)) : tasks
   return {
     lcp, inp, cls: shifts && layoutScore(shifts),
     lcpReason: !paint ? 'unsupported' : hiddenAt != null ? 'hidden' : 'paint',
     inpReason: !events ? 'unsupported' : 'interaction',
-    taskCount: tasks?.length,
-    tasks: (tasks ?? []).slice(-100).map(([start, ms]) => ({
+    taskCount: visible?.length,
+    tasks: (visible ?? []).slice(-100).map(([start, ms]) => ({
       at: Math.floor(originTime + start), ms: Math.round(ms), kind: 'long_task', source: 'browser'
     }))
   }
 }
 
-export async function pageVitals({ origin, paused, tabId }, documentId) {
+export async function pageVitals({ origin, paused, tabId, taskWindows }, documentId) {
   if (paused) return summarizeVitals(null, 'paused')
   try {
     const [frame] = await chrome.scripting.executeScript({
       target: documentId ? { tabId, documentIds: [documentId] } : { tabId },
       world: 'ISOLATED', func: readPageTimings, args: [origin]
     })
-    return summarizeVitals(frame?.result, 'unavailable')
+    return { ...summarizeVitals(frame?.result, 'unavailable', taskWindows), documentId: frame?.documentId }
   } catch {
     return summarizeVitals(null, 'unavailable')
   }

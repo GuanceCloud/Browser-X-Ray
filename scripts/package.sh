@@ -21,7 +21,7 @@ zip -q -X "dist/$archive" \
   analysis.js analysis-panel.js analysis-report.js analysis.css vitals.js \
   _locales/en/messages.json _locales/zh_CN/messages.json _locales/zh_TW/messages.json \
   worker.js cloud-sites.js cloud-worker.js cloud-panel.js network.js trace.js session.js recall.js snapshots.js trails.js rum.js rum-debug.js \
-  errors-bridge.js errors-main.js responses.js responses-main.js trail-content.js \
+  errors-bridge.js errors-main.js responses.js responses-main.js trail-content.js console-presence.js \
   icons/ui.svg icons/xray-16.png icons/xray-32.png icons/xray-48.png icons/xray-128.png
 
 if [ "$#" -ne 0 ]; then

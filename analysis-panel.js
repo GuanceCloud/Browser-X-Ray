@@ -1,5 +1,5 @@
 import { pick } from './i18n.js'
-import { analyze } from './analysis.js'
+import { analyze, requestStatus } from './analysis.js'
 import { listRecall } from './recall.js'
 import { pageVitals } from './vitals.js'
 import { linksFor, report } from './analysis-report.js'
@@ -10,11 +10,13 @@ stylesheet.href = './analysis.css'
 document.head.append(stylesheet)
 
 const pageSize = 35
+const linkNames = { action: 'Action ID', trace: 'Trace ID' }
 
 export function createAnalysis(host, ui) {
   const { element: el, icon, current, message, formatClockMs, formatDuration } = ui
   let model, revision = 0, dirty = false, filter = 'all', group, preview
   const { origin, tabId } = current()
+  let documentId = ui.debug()?.documentId ?? ui.documentId()
   const update = el('button', 'analysis-update')
   update.type = 'button'
   update.id = 'analysis-refresh'
@@ -38,6 +40,15 @@ export function createAnalysis(host, ui) {
     update.title = pick('重新读取当前页指标和本站记录', 'Read current metrics and site records again')
   }
 
+  // Paused tabs skip both timing and SDK reads. Only ask Chrome for the
+  // top-frame identity while the user is inspecting an existing snapshot.
+  async function pausedDocumentId() {
+    const [frame] = await chrome.scripting.executeScript({
+      target: { tabId }, world: 'ISOLATED', func: () => {}
+    }).catch(() => [])
+    return frame?.documentId
+  }
+
   async function load(rule) {
     const version = ++revision
     dirty = false
@@ -54,11 +65,13 @@ export function createAnalysis(host, ui) {
       const debug = ui.debug()
       // Read the existing per-tab buffer here, outside the worker's serialized
       // capture queue. Never relay several MiB of bodies through a message.
-      const [vitals, recallEvents] = await Promise.all([
-        pageVitals({ ...state, tabId }, debug?.documentId ?? ui.documentId()),
-        state.recallEnabled ? listRecall(tabId, origin) : []
+      const [vitals, recallEvents, pausedId] = await Promise.all([
+        pageVitals({ ...state, tabId }, documentId),
+        state.recallEnabled ? listRecall(tabId, origin) : [],
+        state.paused && !documentId ? pausedDocumentId() : undefined
       ])
       if (version !== revision) return
+      documentId ??= vitals.documentId ?? pausedId
       const events = debug?.ready && debug === ui.debug() && !state.paused ? debug.events : []
       model = { ...analyze({ ...state, recallEvents }, events, vitals), time: Date.now(), recall: state.recallEnabled }
       group = undefined
@@ -158,14 +171,15 @@ export function createAnalysis(host, ui) {
     body.append(el('p', 'hint', [source, row.page, row.networkError].filter(Boolean).join(' · ')))
     if (row.overlap) body.append(el('p', 'hint', pick(
       '此 RUM 长任务与浏览器样本起点、耗时相差不超过 1 ms，合并展示。', 'Matches a browser sample within 1 ms of start and duration. Shown once.')))
-    if (row.link) {
-      const key = row.link + 'Key'
-      const name = row.link === 'action' ? 'Action ID' : 'Trace ID'
+    for (const link of row.links) {
+      const key = link + 'Key'
+      const name = linkNames[link]
       body.append(button(pick('只看相同 ', 'Show same ') + name, () => {
         group = { key, id: row[key], name }
         list()
       }, 'analysis-text'))
-    } else if (row.near) {
+    }
+    if (row.near) {
       body.append(el('p', 'hint', pick('相邻操作 · ', 'Nearby action · ') + rowName(row.near) +
         ' · ' + formatDuration(Math.round(row.at - row.near.at)) + pick(' 前，仅作时间参考。', ' earlier. Timing only.')))
     }
@@ -189,14 +203,15 @@ export function createAnalysis(host, ui) {
     const meta = el('span', 'analysis-meta')
     const tag = row.business ? pick('业务异常', 'Business') : title[row.kind]
     meta.append(el('time', '', formatClockMs(row.at)), el('strong', '', tag))
-    if (row.status != null) meta.append(el('span', '', row.status ? 'HTTP ' + row.status : pick('网络错误', 'Network')))
+    const status = row.kind === 'request' && requestStatus(row, pick)
+    if (status) meta.append(el('span', '', status))
     if (row.ms != null) meta.append(el('span', 'analysis-ms', formatDuration(row.ms)))
     meta.append(icon('chevron-right'))
     const name = el('span', 'analysis-name', rowName(row))
     name.title = name.textContent
     summary.append(meta, name)
     const relation = row.source === 'both' ? pick('事件 ID 一致', 'Same event ID') :
-      row.link ? (row.link === 'action' ? 'Action ID' : 'Trace ID') + pick(' 关联', ' match') :
+      row.links.length ? row.links.map(link => linkNames[link]).join(' · ') + pick(' 关联', ' match') :
       row.near ? pick('时间相邻', 'Nearby in time') : ''
     if (row.business || relation || row.source === 'rum') {
       const flags = el('span', 'analysis-flags')
@@ -328,7 +343,8 @@ export function createAnalysis(host, ui) {
     list()
   }
   return {
-    load, relabel: render,
+    get documentId() { return documentId },
+    load, pausedDocumentId, relabel: render,
     notify() {
       if (!dirty) {
         dirty = true

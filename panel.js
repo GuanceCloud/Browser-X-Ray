@@ -606,6 +606,7 @@ async function checkRum(retry = false) {
   const revision = ++rumRevision
   const data = await diagnoseRum(tabId, origin)
   if (revision !== rumRevision) return
+  if (analysisPane) verifyAnalysisDocument(analysisPane, data.documentId)
   data.checkedAt = Date.now()
   if (data.documentId && data.ids) {
     data.traffic = await message({
@@ -1232,9 +1233,13 @@ const suspendedDebug = new Map()
 let debugging
 let debugNotice
 const cloud = cloudPanel(byId('cloud-checks'), ts => clock.format(ts))
+function debugVisible() {
+  return debugActive && !byId('live').hidden && !snapshot
+}
+
 function refreshCloud(relabel) {
   if (!cloud.enabled) return
-  const active = debugActive && !byId('live').hidden && debugging?.ready && !snapshot
+  const active = debugVisible() && debugging?.ready
   if (!active || !lastRum?.ids) return cloud.clear()
   const key = debugging.origin + '/' + lastRum.ids.appId
   const saved = guanceTarget({ origin: debugging.origin, ids: lastRum.ids, key })
@@ -1252,6 +1257,7 @@ function renderDebugStatus() {
   byId('debug-intro').hidden = live
   byId('debug-live').hidden = !live
   if (live) {
+    if (!debugVisible()) return
     const { events, lost, receivedAt } = debugging
     const latest = events.find(e => e.ids)
     const app = byId('debug-app')
@@ -1304,7 +1310,8 @@ function debugCard(event) {
   const header = element(reason ? 'div' : 'summary', 'debug-summary')
   const line = element('div', 'debug-line')
   line.append(element('span', 'debug-tag', debugTypes[type]))
-  if (event.status != null) line.append(element('span', event.status >= 400 || !event.status ? 'debug-failed' : '', String(event.status)))
+  if (event.status != null) line.append(element('span', event.status >= 400 ? 'debug-failed' : '',
+    event.status === 0 ? pick('状态不可见', 'Status hidden') : String(event.status)))
   if (ms != null && !reason) line.append(element('span', 'debug-duration', formatDuration(ms)))
   line.append(element('time', '', formatClockMs(date)))
   if (!reason) line.append(icon('chevron-right'))
@@ -1318,6 +1325,7 @@ function debugCard(event) {
     if (!row.open || row.childElementCount > 1) return
     const body = element('div', 'debug-body')
     const tags = [['service', event.service], ['env', event.env], ['version', event.version]].filter(([, value]) => value)
+    if (event.status === 0) tags.push(['status', '0'])
     if (ids) tags.push([pick('会话采样', 'Session'), pick('已采样', 'Sampled') +
       (event.sampleRate == null ? '' : pick(' · 配置 ', ' · rate ') + event.sampleRate + '%')])
     if (tags.length) {
@@ -1353,18 +1361,37 @@ function debugCard(event) {
   return row
 }
 
+function setDebugVisible(visible) {
+  const view = byId('rum-debug')
+  if (view.hidden === !visible) return
+  if (visible && debugging?.background) {
+    void readDebug(debugging, 'foreground').catch(() => {})
+  }
+  view.hidden = !visible
+  // Keep expanded cards on their events, but detach the list once so hidden
+  // evictions release their cards without doing DOM work on every batch.
+  if (!visible && debugging?.ready && debugList.childElementCount) {
+    debugList.replaceChildren()
+    debugging.dirty = true
+  }
+}
+
 function renderDebugEvents(relabel = false) {
   if (relabel) refreshCloud(true)
-  if (!debugging?.ready) {
+  if (!debugging?.ready || !debugVisible()) {
+    if (debugging?.ready) debugging.dirty = true
     renderDebugStatus()
     return
   }
+  const languageChanged = debugging.locale !== locale
+  debugging.locale = locale
+  debugging.dirty = false
   const type = debugType.value
   const query = debugSearch.value.trim().toLowerCase()
   let index = 0
   for (const event of debugging.events) {
     const selected = type === 'filtered' ? event.reason : !type || event.type === type
-    if (relabel && event.card) {
+    if (languageChanged && event.card) {
       const old = event.card
       event.card = debugCard(event)
       event.card.open = old.open
@@ -1437,20 +1464,22 @@ function appendDebug(session, batch) {
     session.events.unshift(...batch.events.reverse())
     session.events.sort((a, b) => b.date - a.date)
     const removed = session.events.splice(100)
-    for (const event of removed) event.card?.remove()
+    for (const event of removed) if (event.card?.isConnected) event.card.remove()
     session.lost += batch.lost + removed.length
   }
 }
 
 async function receiveDebug(session, clear = false) {
   const version = ++session.version
-  const batch = await readDebug(session, clear ? 'clear' : 'take').catch(() => undefined)
+  session.background = !debugVisible()
+  const batch = await readDebug(session, clear ? 'clear' : 'take', session.background).catch(() => undefined)
   if (session.version !== version) return
   if (batch) appendDebug(session, batch)
   if (session !== debugging) return
   if (!batch) return stopDebug('changed')
   if (batch.events.length) {
-    renderDebugEvents()
+    if (debugVisible()) renderDebugEvents()
+    else session.dirty = true
     analysisPane?.notify()
   }
   // Reuse the page's intake observer. Idle sessions don't need periodic scans
@@ -1527,6 +1556,15 @@ function closeAnalysis() {
   analysisPane?.close()
   analysisPane = undefined
   byId('analysis').hidden = true
+}
+
+// Chrome also emits 'loading' for pushState, replaceState and hash changes.
+// Reuse the existing top-frame check whenever capture is enabled.
+function verifyAnalysisDocument(pane, id) {
+  if (pane === analysisPane && pane.documentId && pane.documentId !== id) {
+    closeAnalysis()
+    renderRecords()
+  }
 }
 
 async function openAnalysis() {
@@ -1634,7 +1672,7 @@ function renderMode(recalling, intro) {
     tab.setAttribute('aria-selected', String(selected))
     tab.tabIndex = selected ? 0 : -1
   }
-  byId('rum-debug').hidden = !debugActive || !!snapshot
+  setDebugVisible(debugActive && !snapshot)
   byId('analysis').hidden = !analysisActive || !!snapshot
   byId('records').hidden = (debugActive || analysisActive) && !snapshot
   if ((debugActive || analysisActive) && !snapshot) return
@@ -1679,7 +1717,8 @@ function renderRecords() {
   renderMode(recalling, intro)
   if (analysisActive && !snapshot) return
   if (debugActive && !snapshot) {
-    renderDebugStatus()
+    if (debugging?.dirty) renderDebugEvents()
+    else renderDebugStatus()
     return
   }
   if (intro) {
@@ -2072,7 +2111,7 @@ function showView(view) {
   byId('live').hidden = view !== 'live'
   if (view === 'live') void checkRum(true)
   byId('snapshot').hidden = view !== 'snapshot'
-  byId('rum-debug').hidden = view !== 'live' || !debugActive
+  setDebugVisible(view === 'live' && debugActive)
   byId('records').hidden = view === 'history' || (view === 'live' && debugActive)
   byId('note-edit-form').hidden = true
   showSettings(false)
@@ -2544,10 +2583,17 @@ chrome.tabs.onUpdated.addListener((tabId, change) => {
   if (saved && (change.discarded || (change.url && new URL(change.url).origin !== saved.origin))) forgetDebug(tabId)
   if (tabId === current.tabId && (change.url || change.status)) scheduleRefresh()
   if (analysisActive && tabId === current.tabId) {
-    if (change.status === 'loading' || change.discarded) closeAnalysis()
-    else if (change.url) analysisPane?.notify()
+    if (change.discarded || (change.url && new URL(change.url).origin !== current.origin)) closeAnalysis()
+    else if (change.url || change.status === 'loading') {
+      if (!analysisPane?.documentId) closeAnalysis()
+      else analysisPane.notify()
+    }
   }
-  if (tabId === current.tabId && change.status === 'complete') void checkRum(true)
+  if (tabId === current.tabId && change.status === 'complete') {
+    const pane = analysisPane
+    if (current.paused && pane) void pane.pausedDocumentId().then(id => verifyAnalysisDocument(pane, id))
+    else void checkRum(true)
+  }
 })
 chrome.runtime.onMessage.addListener(message => {
   if (message?.type === 'storage-warning') scheduleRefresh()

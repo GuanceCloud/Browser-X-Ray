@@ -60,7 +60,7 @@ test('merging requires an unambiguous ID in the same region, application, sessio
   const requests = result.rows.filter(r => r.kind === 'request')
   assert.equal(requests.length, 2)
   assert.equal(requests.filter(r => r.source === 'both').length, 1)
-  assert.ok(requests.every(r => r.link === 'action' && r.status === 200 && r.business && !r.near))
+  assert.ok(requests.every(r => r.links.includes('action') && r.status === 200 && r.business && !r.near))
   assert.ok(requests.every(r => !r.responseBody && !r.requestBody && !r.fields && !r.name.includes('?')))
   assert.equal(result.rows.filter(r => r.step).length, 1)
   assert.equal(result.rows.find(r => r.kind === 'long_task').near.at, action.timestamp)
@@ -78,13 +78,64 @@ test('merging requires an unambiguous ID in the same region, application, sessio
 test('shared traces and temporal proximity are distinct, with no causal guesses for later actions', () => {
   const error = { origin, kind: 'error', timestamp: time + 120, traceId: 'a123', id: 'error' }
   const { rows } = analyze({ ...state, events: [error], recallEvents: [{ ...request, rum: undefined }] }, [], vitals)
-  assert.equal(rows[0].link, 'trace')
-  assert.equal(rows[1].link, 'trace')
+  assert.deepEqual(rows[0].links, ['trace'])
+  assert.deepEqual(rows[1].links, ['trace'])
   assert.equal(rows[0].near, undefined)
   const data = analyze({ ...state, steps: [{ ...action, timestamp: time + 20 }], events: [
     { ...error, timestamp: time + 2040, traceId: undefined }] }, [], vitals)
   assert.equal(data.rows[0].near, undefined)
   assert.equal(data.rows.find(r => r.kind === 'request').near.at, time - 10)
+})
+
+test('a shared action and a shared trace are independent filters', () => {
+  const second = { ...request, id: 'two', rum: { ...ids, resourceId: 'r2' }, traceId: 'b456' }
+  const third = { ...request, id: 'three', rum: { ...ids, resourceId: 'r3', actionId: 'click-2' } }
+  const { rows } = analyze({ ...state, recallEvents: [request, second, third] }, [], vitals)
+  const byId = id => rows.find(row => row.ids?.resourceId === id)
+  assert.deepEqual(byId('r1').links, ['action', 'trace'])
+  assert.deepEqual(byId('r2').links, ['action'])
+  assert.deepEqual(byId('r3').links, ['trace'])
+  assert.equal(byId('r1').traceKey, byId('r3').traceKey)
+  assert.notEqual(byId('r1').actionKey, byId('r3').actionKey)
+})
+
+test('unknown status, network failure, HTTP failure and cancellation stay distinct in reports', () => {
+  const pick = (_, en) => en
+  const opaque = { type: 'resource', date: time, status: 0, ids }
+  const onlyRum = analyze({ ...state, recallEnabled: false }, [opaque], vitals)
+  assert.equal(onlyRum.rows[0].issue, false)
+  assert.match(report({ ...onlyRum, time, pick }), /Status hidden/)
+  for (const [status, networkError, issue, label] of [
+    [200, undefined, false, 'HTTP 200'], [503, undefined, true, 'HTTP 503'],
+    [0, 'net::ERR_FAILED', true, 'Network error'], [null, 'net::ERR_ABORTED', false, 'Canceled']
+  ]) {
+    const result = analyze({ ...state, rule: '', recallEvents: [{ ...request, status, networkError }] }, [opaque], vitals)
+    const row = result.rows.find(row => row.kind === 'request')
+    assert.equal(row.source, 'both')
+    assert.equal(row.issue, issue)
+    const text = report({ ...result, time, pick })
+    assert.ok(text.includes(label))
+    assert.doesNotMatch(text, /Status hidden/)
+  }
+})
+
+test('the first eligible layout shift defines the CLS window even within the first second', () => {
+  for (const offset of [0, 900, 1000]) {
+    const shifts = Array.from({ length: 6 }, (_, i) => [offset + 900 * i, 0.02])
+    assert.equal(summarizeVitals({ shifts: [[0, 0], ...shifts] }).cls.toFixed(3), '0.120')
+  }
+})
+
+test('paused long tasks are excluded before counting, slicing, SDK merging and exporting', () => {
+  const taskWindows = [time, time + 100, time + 200, time + 300, time + 1000]
+  const tasks = [[-1, 50], [0, 52], [100, 90], [200, 56], ...Array(105).fill([300, 95]), [1000, 59]]
+  const data = summarizeVitals({ originTime: time, tasks }, undefined, taskWindows)
+  assert.equal(data.taskCount, 3)
+  assert.deepEqual(data.tasks.map(t => t.ms), [52, 56, 59])
+  const debug = [100, 200, 350].map(offset => ({ type: 'long_task', date: time + offset, ms: offset === 200 ? 56 : 88 }))
+  const result = analyze({ ...state, taskWindows }, debug, data)
+  assert.equal(result.rows.filter(row => row.kind === 'long_task').length, 3)
+  assert.doesNotMatch(report({ ...result, time, pick: (_, en) => en }), /(?:88|90|95) ms/)
 })
 
 test('document estimates use foreground paint, worst CLS window and the interaction percentile', async () => {

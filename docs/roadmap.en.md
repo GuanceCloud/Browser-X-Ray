@@ -2,7 +2,7 @@
 
 [User guide](../README.en.md) · [Guance connection and event checks](guance-connection.en.md) · [简体中文](roadmap.md)
 
-**Updated December 28, 2026** · Latest public release [v0.10.1](https://github.com/GuanceCloud/Browser-X-Ray/releases/tag/v0.10.1). The first analysis phase is available. Cloud checks remain limited to registered test builds. Future version numbers are planning targets. Check the release notes for shipped features.
+**Updated December 28, 2026** · Latest public release [v0.10.2](https://github.com/GuanceCloud/Browser-X-Ray/releases/tag/v0.10.2). The first analysis phase is available. Cloud checks remain limited to registered test builds. Future version numbers are planning targets. Check the release notes for shipped features.
 
 Developers, testers, product teams and support staff can investigate requests, exceptions and slow interactions on any supported site. Sites that use Guance Web RUM can also inspect SDK events and open matching records in Guance. Reading cloud results in the panel will require a separate, optional connection.
 
@@ -15,7 +15,7 @@ Developers, testers, product teams and support staff can investigate requests, e
 | 3. Cloud verification | Registered test builds check five types without an open console tab | Validate real membership, storage and gateway behavior on a test site and register distribution callbacks |
 | 4. Error Tracking | Open an error by ID, a time range in Error Center or the app's source map manager | Show groups, impact, status and restored frames |
 | 5. Incident reporting | Generate, preview, copy and export redacted local reports with optional links | Authorize submission and get an issue number or access-controlled link |
-| 6. Start debugging from Guance | Start in the side panel | Let Guance specify an app and workspace, then confirm a temporary session on the target site |
+| 6. Start debugging from Guance | The Web RUM guide detects the local extension. Users start debugging in the panel | Let Guance specify an app and workspace, then confirm a temporary session on the target site |
 
 ## Verification so far
 
@@ -24,6 +24,15 @@ Developers, testers, product teams and support staff can investigate requests, e
 - **v0.10.1 regression**　All 113 tests passed with the extracted standard ZIP, isolated Chrome profiles and the full Browser RUM 3.3.28 npm bundle. Commit `d1a9137` passed 82 tests. On returning from Guance, the original seven events, filter and expanded details were intact. Another click added a new event. Listening pauses while away. Isolated tests measured about 25–28 ms from the SDK callback to the panel update, excluding the SDK's click grouping and cloud queries.
 
 ## Deliverables and acceptance criteria
+
+### v0.10.2 · Installation checks and analysis fixes
+
+- [x] Let the Web RUM guide detect an available extension locally without enabling capture or granting cloud access.
+- [x] Skip hidden debug list updates and continue linking resource and error IDs to existing records.
+- [x] Preserve filters and report previews during same-document navigation. Keep unknown status codes separate from network errors and offer both Action ID and Trace ID filters.
+- [x] Exclude long tasks that started during a pause and start the CLS window at the first eligible shift.
+
+The standard and registered test ZIPs each passed 124 tests in isolated Chrome with the full Browser RUM 3.3.28 npm bundle and local test responses. This release did not repeat the live cloud checks or Edge tests.
 
 ### v0.10.1 · Finish the live debugging update
 

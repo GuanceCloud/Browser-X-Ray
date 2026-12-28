@@ -27,6 +27,7 @@ function subscribe(origin, owner, values, sensitive) {
   let waiting
   let delivery
   const batchMs = 24
+  let deferBatch = false
 
   function track(type, key, object, dispatch) {
     if (!key.startsWith(owner + '.') || !object || typeof object !== 'object') return
@@ -111,7 +112,13 @@ function subscribe(origin, owner, values, sensitive) {
     queue.push(row)
     // Finish this native dispatch first (the error bridge can still bind its
     // key), and group bursts without waiting for a panel timer.
-    if (waiting && queue.length === 1) schedule(batchMs)
+    if (!waiting) return
+    // Do not hold back IDs needed by Records and Request history. A reload
+    // drops the page queue, and an error can acquire its key after listen().
+    if (deferBatch && (row.key || type === 'error' || queue.length >= 64)) {
+      deferBatch = false
+      schedule(queue.length >= 64 ? 0 : batchMs)
+    } else if (queue.length === 1) schedule(deferBatch ? 400 : batchMs)
   }
 
   function stop() {
@@ -167,7 +174,14 @@ function subscribe(origin, owner, values, sensitive) {
   try {
     hook.debug = {
       owner, track, key: () => owner + '.' + (++sequence), stop,
-      take(command) {
+      take(command, background) {
+        // Keep the pending read and its event IDs. A newly visible panel
+        // should not wait out a background batch, even on an idle page.
+        if (command === 'foreground') {
+          deferBatch = false
+          if (waiting && queue.length) schedule(0)
+          return
+        }
         cancelRead()
         if (command === 'stop' || !active()) {
           stop()
@@ -186,8 +200,11 @@ function subscribe(origin, owner, values, sensitive) {
         // executeScript awaits the result without a DOM event or page message.
         // Idle reads still check intake status and maintain the lease.
         return new Promise(resolve => {
+          // A batch queued between reads may already contain a matching ID.
+          deferBatch = background && !queue.length
           waiting = resolve
-          schedule(queue.length ? batchMs : 2000)
+          if (background && queue.length >= 64) schedule(0)
+          else schedule(queue.length ? batchMs : 2000)
         })
       }
     }
@@ -248,15 +265,15 @@ export async function startDebug(session) {
   return frame?.result
 }
 
-export async function readDebug(session, command = 'take') {
+export async function readDebug(session, command = 'take', background = false) {
   const { tabId, documentId, origin, owner, values } = session
   if (!documentId) return
   const [frame] = await chrome.scripting.executeScript({
-    target: { tabId, documentIds: [documentId] }, world: 'MAIN', injectImmediately: true, args: [origin, owner, command],
-    func: (origin, owner, command) => {
+    target: { tabId, documentIds: [documentId] }, world: 'MAIN', injectImmediately: true, args: [origin, owner, command, background],
+    func: (origin, owner, command, background) => {
       const debug = window[Symbol.for('browser-x-ray.responses')]?.debug
       if (location.origin !== origin || debug?.owner !== owner) return
-      return debug.take(command)
+      return debug.take(command, background)
     }
   })
   const result = frame?.result

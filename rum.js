@@ -198,7 +198,9 @@ export async function diagnoseRum(tabId, origin, debugOwner) {
       target: { tabId }, world: 'MAIN', func: inspectPage, args: [origin, [...rumConsoles.keys()], debugOwner ?? null]
     })
     const data = frame?.result
-    if (data?.status === 'absent' || data?.status === 'pending') return { status: data.status }
+    if (data?.status === 'absent' || data?.status === 'pending') {
+      return { status: data.status, documentId: frame.documentId }
+    }
     if (data?.status === 'detected') {
       const ids = rumContext(data.ids)
       // The live check uses the intakes found in this scan, never a site
@@ -214,6 +216,8 @@ export async function diagnoseRum(tabId, origin, debugOwner) {
       if (Number.isInteger(data.http) && (data.http === 0 || (data.http >= 100 && data.http < 600))) result.http = data.http
       return result
     }
+    // The top frame can be identified even when the page has no usable hook.
+    return { status: 'unavailable', documentId: frame?.documentId }
   } catch {}
   return { status: 'unavailable' }
 }
