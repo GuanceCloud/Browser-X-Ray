@@ -1,6 +1,6 @@
 # Browser X-Ray
 
-简体中文 · [English](README.en.md) · [下载安装包](https://github.com/GuanceCloud/Browser-X-Ray/releases/latest/download/Browser-X-Ray.zip) · [版本与校验文件](https://github.com/GuanceCloud/Browser-X-Ray/releases/latest)
+简体中文 · [English](README.en.md) · [下载安装包](https://github.com/GuanceCloud/Browser-X-Ray/releases/latest/download/Browser-X-Ray.zip) · [版本与校验文件](https://github.com/GuanceCloud/Browser-X-Ray/releases/latest) · [OSS 下载](https://static.guance.com/browser-x-ray/latest/Browser-X-Ray.zip)
 
 Browser X-Ray 是一个独立的 Chrome / Edge 侧栏扩展。遇到报错或卡顿时，可以查看失败请求、响应正文、Trace ID、JS 错误栈和出错前的操作，复制摘要或把现场保存在本机。提前开启「请求回溯」，即使没打开开发者工具，也能查看成功请求发了什么、返回了什么。无需接入 Web RUM、修改网站代码或登录观测平台。
 
@@ -21,8 +21,8 @@ Browser X-Ray 是一个独立的 Chrome / Edge 侧栏扩展。遇到报错或卡
 
 1. **先保存现场。** 重载扩展会清空所有标签页的临时记录、请求回溯和正在查看的调试列表。已保存的现场保留原有效期。
 2. 在 `chrome://extensions` 或 `edge://extensions` 打开开发者模式，找到 **Browser X-Ray**，查看当前版本和「详细信息」里的加载路径。无需卸载或另装一份。
-3. 以升级到 [v0.10.0](https://github.com/GuanceCloud/Browser-X-Ray/releases/download/v0.10.0/Browser-X-Ray.zip) 为例，将压缩包中的文件复制到**原目录**，覆盖同名文件。确认原目录下的 `manifest.json` 显示 `"version": "0.10.0"`。直接从源码加载且已更新到该版本时，跳过这一步。
-4. 点击扩展卡片上的 **重新加载**（↻），确认卡片显示 **0.10.0**。刷新已打开的业务页面，重新打开侧栏，启用本站采集后应能看到 **RUM 调试** 标签。只刷新业务页面不会更新扩展后台。
+3. 以升级到 [v0.10.1](https://github.com/GuanceCloud/Browser-X-Ray/releases/download/v0.10.1/Browser-X-Ray.zip) 为例，将压缩包中的文件复制到**原目录**，覆盖同名文件。确认原目录下的 `manifest.json` 显示 `"version": "0.10.1"`。直接从源码加载且已更新到该版本时，跳过这一步。
+4. 点击扩展卡片上的 **重新加载**（↻），确认卡片显示 **0.10.1**。刷新已打开的业务页面，重新打开侧栏，启用本站采集后应能看到 **RUM 调试** 标签。只刷新业务页面不会更新扩展后台。
 
 如果仍提示[「无效的采集操作」](#无效的采集操作)，请核对重新加载的目录和版本。插件升级不会替业务网站升级 SDK。
 
@@ -66,7 +66,7 @@ Browser X-Ray 是一个独立的 Chrome / Edge 侧栏扩展。遇到报错或卡
 
 ## 排障分析
 
-以下功能在当前源码和对应测试包中提供，公开版 v0.10.0 尚未包含。启用本站采集后，在侧栏点击 **排障分析**。先复现问题，再点 **更新** 读取新的记录，无需刷新业务网页。看到「有更新」时可继续查看当前结果，点一下再更新。切换到其他视图后本次分析会释放。
+从 v0.10.1 起，启用本站采集后，在侧栏点击 **排障分析**。先复现问题，再点 **更新** 读取新的记录，无需刷新业务网页。看到「有更新」时可继续查看当前结果，点一下再更新。切换到其他视图后本次分析会释放。
 
 1. **统一时间线** 汇总本标签页、本站已有的操作、请求、JS 异常和长任务。请求按开始时间排序，最新的在上。要看操作名称，先打开操作轨迹。要看成功请求，先开启请求回溯。要补充 SDK 事件，先开始 RUM 调试。各来源沿用现有保留范围。
 2. **判断关联** 时先看标记。相同记录 ID 或同站点、应用、会话和页面内的同一事件 ID 可合并。展开后可筛选相同 Action ID 或 Trace ID。时间相邻仅表示前 2 秒内有操作，不能证明因果。并发同路径请求缺少唯一 ID 时，各来源分别列出，带 RUM 标识的独立事件可能与本地记录重叠。
@@ -157,7 +157,7 @@ datafluxRum.init(rumConfig)
 
 ### 实时调试 Web RUM
 
-> **使用 v0.10.0 发布包时**，切换浏览器标签页会清空调试列表，返回后需重新开始。下文的自动续接和「最近收到」已在源码中实现，计划随 [v0.10.1](docs/roadmap.md) 发布。
+> v0.10.1 起支持切回原标签页自动续接调试，并显示「最近收到」。使用 v0.10.0 时，切换标签页会清空列表，返回后需重新开始。
 
 1. [确认 SDK 支持实时调试](#检查页面上的-sdk)后，启用本站采集，打开 **RUM 调试**，点击 **开始调试**。支持该接口的完整版、DOM 版和 Slim 版均可使用。
 2. 保持侧栏打开，执行一次业务操作，例如保存订单。列表按事件发生时间倒序显示 **View、Action、Resource、Error、Long Task**。可以按类型筛选，输入接口路径、操作名、自定义属性或 ID 搜索。SDK 可能多次更新同一个 View。
@@ -183,7 +183,7 @@ datafluxRum.init(rumConfig)
 
 ### 在侧栏核验单条事件
 
-**仅已登记的云端核验测试包支持，公开版 v0.10.0 和普通安装包没有此入口。** 网站沿用支持实时调试的 Browser SDK。测试站点管理员需先完成[站点与扩展登记](docs/guance-connection.md)。
+**仅已登记的云端核验测试包支持，公开版 v0.10.1 和普通安装包没有此入口。** 网站沿用支持实时调试的 Browser SDK。测试站点管理员需先完成[站点与扩展登记](docs/guance-connection.md)。
 
 1. 在业务网站打开 **RUM 调试 → 开始调试**。识别到唯一且已登记的上报站点后，点击 **连接观测云**。
 2. 在观测云确认页登录，手动选择工作空间。首屏列出前 100 个空间，找不到时点 **加载更多**。核对账号、应用和站点后，点击 **允许 15 分钟**。回到侧栏后可关闭所有观测云页面。授权不覆盖手填的跳转空间。
@@ -359,3 +359,5 @@ npm test
 ### 从源码安装和打包
 
 从源码安装时可直接加载仓库根目录，无需构建。在 macOS 或 Linux 上运行 `./scripts/package.sh` 可生成 `dist/Browser-X-Ray.zip` 及 SHA-256 校验文件。脚本使用 `zip`、`unzip` 和 `shasum` 或 `sha256sum`。
+
+维护者可参阅 [GitLab CI 发布说明](docs/release.md)，通过受保护的标签发布到 OSS 和 GitHub。

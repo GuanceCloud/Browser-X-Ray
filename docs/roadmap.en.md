@@ -2,7 +2,7 @@
 
 [User guide](../README.en.md) · [Guance connection and event checks](guance-connection.en.md) · [简体中文](roadmap.md)
 
-**Updated December 28, 2026** · Latest public release [v0.10.0](https://github.com/GuanceCloud/Browser-X-Ray/releases/tag/v0.10.0). Cloud checks in registered builds and the first analysis phase are unreleased. Future version numbers are planning targets. Check the release notes for shipped features.
+**Updated December 28, 2026** · Latest public release [v0.10.1](https://github.com/GuanceCloud/Browser-X-Ray/releases/tag/v0.10.1). The first analysis phase is available. Cloud checks remain limited to registered test builds. Future version numbers are planning targets. Check the release notes for shipped features.
 
 Developers, testers, product teams and support staff can investigate requests, exceptions and slow interactions on any supported site. Sites that use Guance Web RUM can also inspect SDK events and open matching records in Guance. Reading cloud results in the panel will require a separate, optional connection.
 
@@ -10,7 +10,7 @@ Developers, testers, product teams and support staff can investigate requests, e
 
 | Goal | Available today | Remaining work |
 | --- | --- | --- |
-| 1. Live debugging | Inspect View, Action, Resource, Error and Long Task events, sampling, filters and selected attributes | Release automatic resume and the last received time |
+| 1. Live debugging | Inspect SDK events, sampling and filters. Resume on return and check **Last received** | — |
 | 2. Exact links | Open viewers by event ID, jump to APM traces and session replay | Verify a real backend trace and the replay position |
 | 3. Cloud verification | Registered test builds check five types without an open console tab | Validate real membership, storage and gateway behavior on a test site and register distribution callbacks |
 | 4. Error Tracking | Open an error by ID, a time range in Error Center or the app's source map manager | Show groups, impact, status and restored frames |
@@ -21,7 +21,7 @@ Developers, testers, product teams and support staff can investigate requests, e
 
 - **Compatibility**　The v0.10.0 release passed four integration cases with npm [Full](https://www.npmjs.com/package/@cloudcare/browser-rum/v/3.3.28) and [Slim](https://www.npmjs.com/package/@cloudcare/browser-rum-slim/v/3.3.28) 3.3.28, with the SDK loaded before and after capture started. Version 3.3.27 still supports session and view links. See [Check the SDK on the page](../README.en.md#check-the-sdk-on-the-page).
 - **Real events**　All five event types matched by ID in a test application. In a separate Chrome test, a CN3 log page reported to CN4. An Action query returned zero rows initially and one row on refresh with the same ID and time range. An empty first result cannot establish data loss. That production page did not trigger a real JavaScript error.
-- **Unreleased changes**　Commit `d1a9137` passed 82 tests. On returning from Guance, the original seven events, filter and expanded details were intact. Another click added a new event. Listening pauses while away. Isolated tests measured about 25–28 ms from the SDK callback to the panel update, excluding the SDK's click grouping and cloud queries.
+- **v0.10.1 regression**　All 113 tests passed with the extracted standard ZIP, isolated Chrome profiles and the full Browser RUM 3.3.28 npm bundle. Commit `d1a9137` passed 82 tests. On returning from Guance, the original seven events, filter and expanded details were intact. Another click added a new event. Listening pauses while away. Isolated tests measured about 25–28 ms from the SDK callback to the panel update, excluding the SDK's click grouping and cloud queries.
 
 ## Deliverables and acceptance criteria
 
@@ -30,7 +30,7 @@ Developers, testers, product teams and support staff can investigate requests, e
 - [x] With the panel open, resume on the same document. Keep identical URLs in separate tabs isolated. Clear the list on reload or stop.
 - [x] Display short batches as the SDK delivers events. Distinguish event time, **Last received** and the latest upload status.
 - [x] Update both SDK guides and distinguish released behavior from pending changes.
-- [ ] Bump the version, test the extracted archive, review both guides and publish the checksum with the release. Update this page and the README after release.
+- [x] Test the extracted v0.10.1 archive, update both guides and include the SHA-256 checksum in the release.
 
 **Separate verification**　Use an application with tracing and replay enabled. Verify the actual trace and playback about ten seconds before the event. Cover unsampled requests, missing recordings and denied access. Earlier checks covered the link parameters only.
 
@@ -61,7 +61,7 @@ Test errors spanning releases, missing maps, unavailable traces and recordings, 
 
 Verify the submission matches the preview, access restrictions hold and expired invitations cannot start a session. Evaluate the current SDK subscription before adding SDK features.
 
-### First phase · Extension-only troubleshooting (implemented, unreleased)
+### First phase · Extension-only troubleshooting (released in v0.10.1)
 
 - [x] **Page performance** reads LCP, INP, CLS and long tasks on demand and explains missing samples.
 - [x] **Business errors** use opt-in, per-site rules such as `success == false` on readable responses from request history. The HTTP status and matching rule stay visible.

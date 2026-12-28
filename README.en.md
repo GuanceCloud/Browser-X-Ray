@@ -1,6 +1,6 @@
 # Browser X-Ray
 
-[简体中文](README.md) · English · [Download the extension](https://github.com/GuanceCloud/Browser-X-Ray/releases/latest/download/Browser-X-Ray.zip) · [Release notes and checksum](https://github.com/GuanceCloud/Browser-X-Ray/releases/latest)
+[简体中文](README.md) · English · [Download the extension](https://github.com/GuanceCloud/Browser-X-Ray/releases/latest/download/Browser-X-Ray.zip) · [Release notes and checksum](https://github.com/GuanceCloud/Browser-X-Ray/releases/latest) · [OSS download](https://static.guance.com/browser-x-ray/latest/Browser-X-Ray.zip)
 
 Browser X-Ray is a standalone side panel for Chrome and Edge. When a page fails or slows down, inspect requests, response bodies, Trace IDs, JavaScript stack traces, and the actions leading up to the error. Copy a summary or save a snapshot locally. With request history enabled, you can check what a successful call sent and received even if DevTools was closed. You can use it without Web RUM, changes to your site, or an observability account.
 
@@ -21,8 +21,8 @@ For browser-specific instructions, see the [Chrome installation guide](https://d
 
 1. **Save any snapshots you need.** Reloading the extension clears live records and request history across all tabs, along with the active debug list. Saved snapshots keep their original expiration dates.
 2. Open `chrome://extensions` or `edge://extensions` and turn on Developer mode. Find **Browser X-Ray**, check its version and look under **Details** for the folder it loads from. Keep the existing installation.
-3. For example, to update to [v0.10.0](https://github.com/GuanceCloud/Browser-X-Ray/releases/download/v0.10.0/Browser-X-Ray.zip), copy the extracted files into **that same folder**, replacing matching files. Check that `manifest.json` there contains `"version": "0.10.0"`. Skip this step if you load from source and the folder is already up to date.
-4. Click **Reload** (↻) on the extension card and confirm it shows **0.10.0**. Refresh any open tabs for the website, reopen the panel and enable capture for the site. You should see the **RUM debug** tab. Refreshing the website alone leaves the extension's background process unchanged.
+3. For example, to update to [v0.10.1](https://github.com/GuanceCloud/Browser-X-Ray/releases/download/v0.10.1/Browser-X-Ray.zip), copy the extracted files into **that same folder**, replacing matching files. Check that `manifest.json` there contains `"version": "0.10.1"`. Skip this step if you load from source and the folder is already up to date.
+4. Click **Reload** (↻) on the extension card and confirm it shows **0.10.1**. Refresh any open tabs for the website, reopen the panel and enable capture for the site. You should see the **RUM debug** tab. Refreshing the website alone leaves the extension's background process unchanged.
 
 If you still see [“Invalid capture action”](#invalid-capture-action), check the folder and version you reloaded. Updating the extension leaves the website's SDK unchanged.
 
@@ -66,7 +66,7 @@ If you see this message after clicking **Enable request history for this site**,
 
 ## Analyze a problem
 
-These features are in the current source and test packages. The public v0.10.0 ZIP predates them. Enable capture on the site and open **Analyze**. Reproduce the issue and choose **Refresh** in the panel. You can keep reading a snapshot while new events arrive. Leaving this view releases the analysis.
+Available in v0.10.1 and later. Enable capture on the site and open **Analyze**. Reproduce the issue and choose **Refresh** in the panel. You can keep reading a snapshot while new events arrive. Leaving this view releases the analysis.
 
 1. **Timeline** shows retained actions, requests, JavaScript errors and long tasks from this site and tab. Requests use their start time, newest first. Enable recent actions for control names, request history for successful calls and RUM debug for SDK events before reproducing the problem. Existing retention limits apply.
 2. **Correlation** uses a shared local record ID or an exact event ID within one region, app, session and view. Expand an entry to filter by a shared Action ID or Trace ID. “Nearby in time” means an action occurred in the preceding two seconds. Proximity does not prove causation. Concurrent requests without a unique match stay separate. Standalone RUM entries can overlap local records.
@@ -157,7 +157,7 @@ For troubleshooting, developers can run this read-only check in the top-level pa
 
 ### Debug Web RUM in real time
 
-> **In the v0.10.0 release**, switching browser tabs clears the debug list. Start debugging again when you return. Automatic resume and **Last received**, described below, are available in the source tree and planned for [v0.10.1](docs/roadmap.en.md).
+> v0.10.1 adds automatic resume and **Last received**. In v0.10.0, switching tabs clears the list and you need to restart debugging.
 
 1. [Check SDK support](#check-the-sdk-on-the-page), enable capture for the site, open **RUM debug** and click **Start debugging**. Full, DOM and Slim builds with the live debug API all work.
 2. Keep the panel open and perform an action such as saving an order. The panel shows **View, Action, Resource, Error and Long Task** events with the newest timestamps first. Filter by type or search by path, action name, custom attribute or ID. The SDK may update the same View more than once.
@@ -183,7 +183,7 @@ If the same Fetch response, XHR or error object uniquely matches an event in the
 
 ### Check an individual event in the panel
 
-**Available in registered test builds only.** Public v0.10.0 and standard packages have no cloud controls. Use the same Browser SDK that supports live debugging. The site administrator must first [register the site and extension](docs/guance-connection.en.md).
+**Available in registered test builds only.** Public v0.10.1 and standard packages have no cloud controls. Use the same Browser SDK that supports live debugging. The site administrator must first [register the site and extension](docs/guance-connection.en.md).
 
 1. On the business website, start **RUM debug**. When the extension detects a single registered intake site, select **Connect Guance**.
 2. Sign in on the Guance consent page and choose a workspace. The first page lists up to 100 workspaces. Select **Load More** to see the next page. Check the account, site and application, then select **Allow for 15 minutes**. You can close every console tab once connected. Your link preferences stay unchanged.
@@ -359,3 +359,5 @@ Set the bundle path to include real SDK correlation tests, for example `XRAY_RUM
 ### Install from source and build a ZIP
 
 To install from source, load the repository root as an unpacked extension. No build is required. To package it on macOS or Linux, run `./scripts/package.sh`. This creates `dist/Browser-X-Ray.zip` and its SHA-256 checksum using `zip`, `unzip`, and either `shasum` or `sha256sum`.
+
+See the [release guide](docs/release.md) for GitLab CI, OSS and GitHub Releases.
