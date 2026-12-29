@@ -1,0 +1,36 @@
+#health-result { padding-bottom: 10px; font-size: 12px; color: var(--text) }
+#health-result .hint { margin-top: 5px; font-size: 11.5px }
+.health-bar, .health-heading, .health-line, .health-sample, .health-value {
+  display: flex; align-items: center; gap: 6px; min-width: 0
+}
+.health-bar, .health-heading { justify-content: space-between; color: var(--muted) }
+.health-bar {
+  margin: 0 -3px 5px; padding: 2px 3px 2px 8px; border-radius: 6px; background: var(--surface);
+  font-variant-numeric: tabular-nums
+}
+.health-bar .new { color: var(--brand); font-weight: 600 }
+#health-result button { font-size: 12px; min-height: 26px; padding: 2px 7px; color: var(--brand) }
+#health-result .icon { width: 14px; height: 14px }
+.health-line { min-height: 25px }
+.health-key { flex: none }
+.health-value { margin-left: auto; text-align: right; color: var(--muted); gap: 3px }
+.health-value.good { color: var(--green); font-weight: 600 }
+.health-value.warn, .health-filters { color: var(--amber) }
+.health-value.bad { color: var(--red) }
+.health-filters { padding: 7px 9px; margin-top: 6px; background: color-mix(in srgb, var(--amber) 7%, var(--paper)); border-radius: 6px }
+.health-filters p { margin-top: 3px }
+.health-samples, .health-tips { border-top: 1px solid var(--line); margin-top: 7px; padding-top: 6px }
+.health-heading { margin-bottom: 3px }
+.health-heading strong { color: var(--ink) }
+.health-sample { min-height: 31px; flex-wrap: wrap; row-gap: 0 }
+.health-sample strong { width: 65px; font-weight: 550 }
+.health-sample time { color: var(--muted); font: 11px var(--mono) }
+.health-sample a { text-decoration: none }
+.health-sample a:hover { text-decoration: underline }
+.health-sample small { flex-basis: 100%; text-align: right; font-size: 11px; color: var(--muted) }
+.health-tips ul { margin-bottom: 1px }
+@media (max-width: 350px) {
+  .health-sample { gap: 4px }
+  .health-sample strong { width: 60px }
+  #health-result .health-sample button { padding-inline: 5px }
+}

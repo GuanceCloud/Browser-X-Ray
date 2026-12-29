@@ -188,7 +188,7 @@ export function createAnalysis(host, ui) {
     const fields = ids ? ui.rumFields(ids) : []
     if (row.traceId && !ids?.traceId) fields.push(['Trace ID', row.traceId])
     if (fields.length) body.append(ui.rumRows(fields))
-    if (ids) body.append(ui.guanceRow(origin, ids, row.at, row.kind, row.end ?? row.at +
+    if (ids) body.append(ui.consoleRow(origin, ids, row.at, row.kind, row.end ?? row.at +
       (row.kind === 'request' ? row.ms || 0 : 0), row.unsampled ? undefined : row.traceId))
     return body
   }
@@ -302,7 +302,7 @@ export function createAnalysis(host, ui) {
     check.type = 'checkbox'
     check.id = 'analysis-links'
     const option = el('label', 'trail-option')
-    option.append(check, pick('附带观测云链接（包含空间、应用和关联 ID）', 'Include Guance links with workspace, app and event IDs'))
+    option.append(check, pick('附带控制台链接（包含空间、应用和关联 ID）', 'Include console links with workspace, app and event IDs'))
     option.hidden = !rows.some(row => linksFor(row, ui.target).length)
     const renderText = () => {
       output.value = report({ ...model, rows, pick, target: check.checked ? ui.target : undefined })

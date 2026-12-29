@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { attachRumId, guanceLink, rumContext, rumIds, validDebugKey } from '../rum.js'
+import { attachRumId, consoleLink, rumContext, rumIds, validDebugKey } from '../rum.js'
 import { debugEvent } from '../rum-debug.js'
 const site = 'https://cn3-console.guance.com'
 const ids = { appId: 'orders', sessionId: 'session', viewId: 'list', site }
@@ -46,27 +46,27 @@ test('exact event IDs are scoped to the correct viewer and cannot replace the fa
   const ctx = { ...ids, actionId: 'click', resourceId: 'rid', errorId: 'eid', longTaskId: 'task' }
   for (const [type, field] of [['resource', 'resource_id:rid'], ['error', 'error_id:eid'],
     ['long_task', 'long_task_id:task'], ['action', 'action_id:click'], ['view', 'view_id:list']]) {
-    const url = new URL(guanceLink(site, 'wksp_123', ctx, at, type))
+    const url = new URL(consoleLink(site, 'wksp_123', ctx, at, type))
     assert.equal(decode(url), field)
     assert.equal(url.searchParams.get('source'), type)
     assert.equal(url.searchParams.get('appIds'), 'orders')
     assert.equal(url.searchParams.has('__docid'), false)
-    assert.equal(guanceLink(site, '', ctx, at, type), site + '/')
+    assert.equal(consoleLink(site, '', ctx, at, type), site + '/')
   }
-  assert.equal(decode(new URL(guanceLink(site, 'wksp_123', { ...ids, errorId: 'err' }, at, 'resource'))), 'view_id:list')
+  assert.equal(decode(new URL(consoleLink(site, 'wksp_123', { ...ids, errorId: 'err' }, at, 'resource'))), 'view_id:list')
 })
 
 test('APM uses a scoped trace search and prefers the SDK trace over conflicting headers', () => {
   const ctx = { ...ids, resourceId: 'req', traceId: 'abc:123' }
-  const url = new URL(guanceLink(site, 'wksp_123', ctx, at, 'trace', 'header'))
+  const url = new URL(consoleLink(site, 'wksp_123', ctx, at, 'trace', 'header'))
   assert.equal(url.origin, site)
   assert.equal(url.pathname, '/tracing/link/all')
   assert.equal(url.searchParams.get('w'), 'wksp_123')
   assert.equal(url.searchParams.get('time'), [at - 300000, at + 300000].join(','))
   assert.equal(decode(url), 'trace_id:abc\\:123')
-  assert.equal(guanceLink(site, '', ctx, at, 'trace'), site + '/')
+  assert.equal(consoleLink(site, '', ctx, at, 'trace'), site + '/')
   for (const value of [undefined, '', '000', 'term OR *', 'foo#bar']) {
-    assert.equal(guanceLink(site, 'wksp_123', ids, at, 'trace', value), undefined)
+    assert.equal(consoleLink(site, 'wksp_123', ids, at, 'trace', value), undefined)
   }
 })
 

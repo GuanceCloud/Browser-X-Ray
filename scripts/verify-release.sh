@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
-node --test tests/{analysis,cloud,cloud-panel,recall-cache,responses,rum,rum-debug,session,trace}.mjs
+node --test tests/{analysis,cloud,cloud-panel,recall-cache,responses,rum,rum-debug,rum-health,session,trace}.mjs
 
 # Normalize ZIP timestamps so a retried pipeline for this commit produces the same bytes.
 if [[ ${GITLAB_CI:-} == true ]]; then

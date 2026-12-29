@@ -14,7 +14,7 @@ import { callbackCode, expireCloud, publicGrant, registerCloud } from '../cloud-
 const site = {
   siteId: 'cn3', api: 'https://api.example.test', console: 'https://cn3-console.guance.com',
   intakes: ['https://cn3-openway.guance.com'], clientId: 'test',
-  redirectUri: 'https://' + 'b'.repeat(32) + '.chromiumapp.org/guance'
+  redirectUri: 'https://' + 'b'.repeat(32) + '.chromiumapp.org/browser-xray'
 }
 const issuer = site.api + '/api/v1/browser_xray'
 const ids = { appId: 'shop', sessionId: 'session', viewId: 'view' }
@@ -32,7 +32,7 @@ test('only the registered unpacked build uses the shared public key', t => {
   const dir = mkdtempSync(join(tmpdir(), 'xray-build-'))
   t.after(() => rmSync(dir, { recursive: true, force: true }))
   const root = new URL('../', import.meta.url)
-  const example = JSON.parse(readFileSync(new URL('docs/guance-registration.example.json', root)))
+  const example = JSON.parse(readFileSync(new URL('docs/cloud-registration.example.json', root)))
   const build = rows => {
     const input = join(dir, 'registrations.json')
     writeFileSync(input, JSON.stringify(rows))
@@ -42,7 +42,10 @@ test('only the registered unpacked build uses the shared public key', t => {
   const manifest = build(example)
   const digest = createHash('sha256').update(Buffer.from(manifest.key, 'base64')).digest().subarray(0, 16)
   const id = Array.from(digest, n => String.fromCharCode(97 + (n >> 4), 97 + (n & 15))).join('')
-  assert.equal(example[0].redirectUri, 'https://' + id + '.chromiumapp.org/guance')
+  assert.equal(example[0].redirectUri, 'https://' + id + '.chromiumapp.org/browser-xray')
+  const legacy = { ...example[0], redirectUri: example[0].redirectUri.replace('/browser-xray', '/guance') }
+  assert.throws(() => build([legacy]), /Invalid Browser X-Ray site registration/)
+  assert.throws(() => build([legacy, { ...site, redirectUri: example[0].redirectUri }]), /Invalid Browser X-Ray site registration/)
   assert.equal(build([site]).key, undefined)
   assert.throws(() => build([...example, site]), /Mixed extension IDs/)
   assert.equal(JSON.parse(readFileSync(new URL('manifest.json', root))).key, undefined)
@@ -56,6 +59,8 @@ test('ordinary installs cannot open a cloud flow, registrations are bound to a s
   for (const invalid of [
     [], [site, site], [{ ...site, api: site.api + '/' }], [{ ...site, api: 'http://plain.test' }],
     [{ ...site, redirectUri: site.redirectUri + '?extra' }], [{ ...site, secret: 'unexpected' }],
+    [{ ...site, redirectUri: site.redirectUri.replace('/browser-xray', '/other') }],
+    [{ ...site, redirectUri: site.redirectUri + '/' }],
     [{ ...site, redirectUri: [site.redirectUri] }], [{ ...site, siteId: 'ALL' }],
     [{ ...site, api: 'https://bad..host' }], [{ ...site, console: 'https://invalid.test:0' }],
     [site, { ...site, console: 'https://elsewhere.test' }]
@@ -64,7 +69,10 @@ test('ordinary installs cannot open a cloud flow, registrations are bound to a s
   deployments.push(site)
   globalThis.chrome = { identity: { getRedirectURL: () => site.redirectUri.replace('bb', 'aa') } }
   assert.deepEqual(activeSites(), [])
-  chrome.identity.getRedirectURL = () => site.redirectUri
+  chrome.identity.getRedirectURL = path => new URL(path, site.redirectUri).href
+  deployments[0] = { ...site, redirectUri: site.redirectUri.replace('/browser-xray', '/guance') }
+  assert.deepEqual(activeSites(), [])
+  deployments[0] = site
   sites.push(...activeSites())
   assert.deepEqual(sites, [site])
   for (const prefix of ['', '/zh', '/zh-Hant', '/en', '/id', '/ja', '/ko']) {
@@ -109,7 +117,8 @@ test('only a matching single-use callback and a bounded, metadata-only grant rea
   const url = callback('state')
   assert.equal(callbackCode(url, site, 'state'), code)
   for (const invalid of [url + '#fragment', url + '&code=two', url.replace('state=state', 'state=old'),
-    url.replace('api.example', 'other.example'), url.replace('guance?', 'guance/other?')]) {
+    url.replace('api.example', 'other.example'), url.replace('browser-xray?', 'browser-xray/other?'),
+    url.replace('browser-xray?', 'guance?')]) {
     assert.throws(() => callbackCode(invalid, site, 'state'), /cancelled/)
   }
   const info = publicGrant(grant(), site, ctx)

@@ -1,4 +1,4 @@
-import { guanceLink, validWorkspace } from './rum.js'
+import { consoleLink, validWorkspace } from './rum.js'
 import { requestStatus } from './analysis.js'
 
 // Fixed labels and numbered aliases keep free-form page text, URLs and
@@ -24,7 +24,7 @@ export function linksFor(row, target) {
   const links = []
   for (const type of types) {
     const when = type === 'replay' && kind === 'request' ? end ?? at + (ms || 0) : at
-    const href = guanceLink(site, workspace, ids, when, type, traceId)
+    const href = consoleLink(site, workspace, ids, when, type, traceId)
     if (href) links.push([type, href])
   }
   return links
@@ -89,8 +89,8 @@ export function report({ rows, vitals, time, pick, target }) {
     lines.push('- ' + parts.join(' · '))
   }
   if (links.size) {
-    lines.push('', pick('链接仅用于定位，数据和权限以观测云为准。',
-      'Links open Guance searches and tools. Results depend on data and permissions.'), '')
+    lines.push('', pick('链接仅用于定位，数据和权限以控制台为准。',
+      'Links open searches and tools in the console. Results depend on data and permissions.'), '')
     for (const [href, id] of links) lines.push('[' + id + ']: <' + href + '>')
   }
   return lines.join('\n') + '\n'

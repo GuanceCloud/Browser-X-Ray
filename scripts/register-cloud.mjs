@@ -11,7 +11,7 @@ const rows = validateDeployments(JSON.parse(read(input)))
 for (const site of rows) {
   for (const intake of site.intakes) {
     if (rumConsoles.has(intake) && rumConsoles.get(intake) !== site.console) {
-      throw new Error('A public Guance intake cannot be reassigned')
+      throw new Error('A known RUM intake cannot be reassigned')
     }
   }
 }
@@ -25,7 +25,7 @@ const manifest = JSON.parse(read('manifest.json'))
 const key = read('scripts/unpacked-public-key.txt').trim()
 const id = createHash('sha256').update(Buffer.from(key, 'base64')).digest('hex')
   .slice(0, 32).replace(/./g, digit => 'abcdefghijklmnop'[parseInt(digit, 16)])
-const unpackedCallback = 'https://' + id + '.chromiumapp.org/guance'
+const unpackedCallback = 'https://' + id + '.chromiumapp.org/browser-xray'
 if (rows.some(row => row.redirectUri === unpackedCallback)) {
   if (rows.some(row => row.redirectUri !== unpackedCallback)) throw new Error('Mixed extension IDs in unpacked build')
   manifest.key = key

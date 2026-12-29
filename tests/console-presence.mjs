@@ -23,8 +23,8 @@ test('only RUM guides on supported consoles detect the extension, with recording
   for (let i = 0; i < 80 && !(await scripts()).length; i++) await delay(50)
   assert.deepEqual(await scripts(), ['xray-console-presence'])
   const page = context.pages()[0] || await context.newPage()
-  const detected = () => page.evaluate(() =>
-    !document.dispatchEvent(new Event('guance:browser-xray:probe:v1', { cancelable: true })))
+  const detected = (name = 'browser-xray:probe:v1') => page.evaluate(type =>
+    !document.dispatchEvent(new Event(type, { cancelable: true })), name)
   for (const [url, expected] of [
     ['https://cn3-console.guance.com/zh/rum/list', true],
     ['https://testing-ft2x-saas.dataflux.cn/rum/setting?appId=web', true],
@@ -34,6 +34,7 @@ test('only RUM guides on supported consoles detect the extension, with recording
   ]) {
     await page.goto(url)
     assert.equal(await detected(), expected, url)
+    assert.equal(await detected('guance:browser-xray:probe:v1'), expected, url)
   }
   await page.evaluate(() => history.pushState(null, '', '/rum/viewer/resource?appIds=web'))
   assert.equal(await detected(), true)

@@ -301,7 +301,7 @@ test('Browser X-Ray in an isolated browser profile', async t => {
     await panel.locator('#edit-snapshot-note').click()
     await panel.locator('#note-edit-input').fill('Updated Note')
     await panel.locator('#save-note-edit').click()
-    await panel.locator('#snapshot-title').waitFor()
+    await panel.locator('#note-edit-form').waitFor({ state: 'hidden' })
     assert.equal(await panel.locator('#snapshot-title').textContent(), 'Updated Note')
     await panel.locator('#copy-report').click()
     const copiedReport = await panel.evaluate(() => window.copied)

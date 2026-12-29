@@ -20,7 +20,7 @@ export function validateDeployments(rows) {
         ![row.clientId, row.siteId].every(id => typeof id === 'string' && /^[a-zA-Z0-9_-]{1,128}$/.test(id)) ||
         /^all$/i.test(row.siteId) || !origin(row.console) || !origin(row.api) || consoles.has(row.console) ||
         typeof row.redirectUri !== 'string' ||
-        !/^https:\/\/[a-p]{32}\.chromiumapp\.org\/guance$/.test(row.redirectUri) ||
+        !/^https:\/\/[a-p]{32}\.chromiumapp\.org\/browser-xray$/.test(row.redirectUri) ||
         !Array.isArray(row.intakes) || !row.intakes.length) throw new Error('Invalid Browser X-Ray site registration')
     consoles.add(row.console)
     for (const intake of row.intakes) {
@@ -34,7 +34,7 @@ export function validateDeployments(rows) {
 export function activeSites() {
   if (!deployments.length) return []
   try {
-    const callback = chrome.identity.getRedirectURL('guance')
+    const callback = chrome.identity.getRedirectURL('browser-xray')
     return validateDeployments(deployments).filter(row => row.redirectUri === callback)
   } catch { return [] }
 }

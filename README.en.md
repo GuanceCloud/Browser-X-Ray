@@ -4,7 +4,7 @@
 
 Browser X-Ray is a standalone side panel for Chrome and Edge. When a page fails or slows down, inspect requests, response bodies, Trace IDs, JavaScript stack traces, and the actions leading up to the error. Copy a summary or save a snapshot locally. With request history enabled, you can check what a successful call sent and received even if DevTools was closed. You can use it without Web RUM, changes to your site, or an observability account.
 
-[Update an existing installation](#update-an-existing-installation) · [Investigate your first error](#investigate-your-first-error) · [Configure the Browser SDK](#configure-the-browser-sdk) · [Debug Web RUM in real time](#debug-web-rum-in-real-time) · [Progress and roadmap](docs/roadmap.en.md)
+[Update an existing installation](#update-an-existing-installation) · [Investigate your first error](#investigate-your-first-error) · [Configure the Browser SDK](#configure-the-browser-sdk) · [Debug Web RUM in real time](#debug-web-rum-in-real-time) · [RUM health](#check-rum-health-and-investigate-missing-data) · [Progress and roadmap](docs/roadmap.en.md)
 
 ## Install and update
 
@@ -21,8 +21,8 @@ For browser-specific instructions, see the [Chrome installation guide](https://d
 
 1. **Save any snapshots you need.** Reloading the extension clears live records and request history across all tabs, along with the active debug list. Saved snapshots keep their original expiration dates.
 2. Open `chrome://extensions` or `edge://extensions` and turn on Developer mode. Find **Browser X-Ray**, check its version and look under **Details** for the folder it loads from. Keep the existing installation.
-3. For example, to update to [v0.10.2](https://github.com/GuanceCloud/Browser-X-Ray/releases/download/v0.10.2/Browser-X-Ray.zip), copy the extracted files into **that same folder**, replacing matching files. Check that `manifest.json` there contains `"version": "0.10.2"`. Skip this step if you load from source and the folder is already up to date.
-4. Click **Reload** (↻) on the extension card and confirm it shows **0.10.2**. Refresh any open tabs for the website, reopen the panel and enable capture for the site. You should see the **RUM debug** tab. Refreshing the website alone leaves the extension's background process unchanged.
+3. For example, to update to [v0.10.3](https://github.com/GuanceCloud/Browser-X-Ray/releases/download/v0.10.3/Browser-X-Ray.zip), copy the extracted files into **that same folder**, replacing matching files. Check that `manifest.json` there contains `"version": "0.10.3"`. Skip this step if you load from source and the folder is already up to date.
+4. Click **Reload** (↻) on the extension card and confirm it shows **0.10.3**. Refresh any open tabs for the website, reopen the panel and enable capture for the site. You should see the **RUM debug** tab. Refreshing the website alone leaves the extension's background process unchanged.
 
 If you still see [“Invalid capture action”](#invalid-capture-action), check the folder and version you reloaded. Updating the extension leaves the website's SDK unchanged.
 
@@ -72,20 +72,20 @@ Available in v0.10.1 and later. Enable capture on the site and open **Analyze**.
 2. **Correlation** uses a shared local record ID or an exact event ID within one region, app, session and view. When an entry shares both an Action ID and a Trace ID with other events, expand it to filter by either ID independently. “Nearby in time” means an action occurred in the preceding two seconds. Proximity does not prove causation. Concurrent requests without a unique match stay separate. Standalone RUM entries can overlap local records.
 3. **Business errors** are off by default. With request history enabled, select a site rule such as `success = false`, `code ≠ 0` or `code ≠ 200`. Rules examine only top-level JSON fields in existing HTTP 200 previews. Use a boolean for `success` or an integer of up to nine digits or its decimal string for `code`. Unavailable, oversized or ambiguous bodies, missing fields and unsupported values are skipped. Matches retain HTTP 200 and the reason. The original request, incident count and badge remain unchanged. Turning off request history clears the rule.
 4. **Page performance** reads the current top document's browser buffers on demand. LCP measures loading, INP responsiveness and CLS layout stability. Interact with the page and refresh the analysis. Missing samples show an explanation. SPA route changes do not reset document metrics. Tasks that start while capture is paused are excluded from the count, timeline and report. The timeline includes up to 100 recent browser long tasks. Browser and SDK tasks within 1 ms of both start and duration are shown once with an overlap label. Buffers may be partial. These document estimates use [Web Vitals thresholds](https://web.dev/articles/defining-core-web-vitals-thresholds).
-5. **Create report** previews Markdown for up to 100 of the latest matching entries. The default replaces paths, action names and IDs with aliases. It omits bodies, query parameters, custom attributes and raw error text, retaining the error class and selected stack line and column numbers. Optional Guance links appear when a workspace is configured and links are available. Review the site, workspace, app and event IDs before sharing. Copy and download use exactly the previewed text. The extension does not submit the report.
+5. **Create report** previews Markdown for up to 100 of the latest matching entries. The default replaces paths, action names and IDs with aliases. It omits bodies, query parameters, custom attributes and raw error text, retaining the error class and selected stack line and column numbers. Optional console links appear when a workspace is configured and links are available. Review the site, workspace, app and event IDs before sharing. Copy and download use exactly the previewed text. The extension does not submit the report.
 
 For example, if an HTTP 200 response contains `{"success":false,"code":410}`, select `success = false` and filter by **Business**. Local analysis and export work without a RUM SDK or cloud connection.
 
-## Link records to Guance Web RUM
+## Link records to Web RUM
 
 ### Configure the Browser SDK
 
-**Local troubleshooting works without an SDK.** For Guance integration, the website runs Web RUM. If your site already uses it, [check the SDK on the page](#check-the-sdk-on-the-page) first. Keep your existing initialization. The extension requires no special SDK flag or intake token.
+**Local troubleshooting works without an SDK.** To link sessions and events, the website needs a compatible Web RUM SDK. If your site already uses it, [check the SDK on the page](#check-the-sdk-on-the-page) first. Keep your existing initialization. The extension requires no special SDK flag or intake token.
 
 | Goal | What the site needs | What to do in Browser X-Ray |
 | --- | --- | --- |
 | Inspect errors, request and response bodies, existing Trace IDs and recent actions | No code changes | Enable capture for the site. Turn on **Request history** before a successful call. Enable recent actions separately. |
-| Link to a Guance session and view | The top-level page's `window.DATAFLUX_RUM.getInternalContext()` provides application, session and view IDs | Look for **Linked** in **Web RUM check**. [Set a workspace ID](#open-guance-from-your-website) for filtered searches. Leave it blank to open the console home page. |
+| Link to a RUM session and view | The top-level page's `window.DATAFLUX_RUM.getInternalContext()` provides application, session and view IDs | Look for **Linked** in **Web RUM check**. [Set a workspace ID](#open-the-console-from-your-website) for filtered searches. Leave it blank to open the console home page. |
 | Inspect live SDK events and locate individual requests or errors | A Browser SDK build with the live debug API | Select **RUM debug → Start debugging** before reproducing the issue. Keep the side panel open. |
 
 **Version compatibility**　Extension v0.10.0 has been tested with [`@cloudcare/browser-rum` 3.3.28](https://www.npmjs.com/package/@cloudcare/browser-rum/v/3.3.28) and [`@cloudcare/browser-rum-slim` 3.3.28](https://www.npmjs.com/package/@cloudcare/browser-rum-slim/v/3.3.28) from npm. Both support live debugging and individual event links. Version 3.3.27 still supports session and view links. Upgrade the SDK loaded by the website for live debugging. The extension ZIP does not include the SDK.
@@ -93,7 +93,7 @@ For example, if an HTTP 200 response contains `{"success":false,"code":410}`, se
 <details>
 <summary>Set up Web RUM for the first time with npm, a CDN or a private DataKit</summary>
 
-Get the application ID and intake settings from the Web application's setup page in Guance. This npm example is for a **test environment**. Run `npm install @cloudcare/browser-rum`, replace the placeholders and initialize the SDK once in the site's browser entry point.
+Get the application ID and intake settings from the Web application's setup page in the console. This npm example is for a **test environment**. Run `npm install @cloudcare/browser-rum`, replace the placeholders and initialize the SDK once in the site's browser entry point.
 
 ```js
 import { datafluxRum } from '@cloudcare/browser-rum'
@@ -113,13 +113,13 @@ const rumConfig = {
 datafluxRum.init(rumConfig)
 ```
 
-- **Public DataWay** uses both `site` and `clientToken`. The SDK's `site` is the intake URL. **Set Guance site** in the extension takes the HTTPS console URL. The optional workspace ID (`wksp_…`) belongs in the extension. Keep the Web application's own ID in `applicationId`.
+- **Public DataWay** uses both `site` and `clientToken`. The SDK's `site` is the intake URL. **Set console URL** in the extension takes the HTTPS console URL. The optional workspace ID (`wksp_…`) belongs in the extension. Keep the Web application's own ID in `applicationId`.
 - **Private DataKit** uses the same `applicationId`. Remove both `site` and `clientToken` and use `datakitOrigin: 'https://datakit.example.com'` with your actual endpoint. Check that the browser can reach it and the RUM collector is enabled.
-- **CDN integration** is an alternative to npm. Use the loader provided by Guance. Keep `rumConfig`, remove the import and replace the last line with `window.DATAFLUX_RUM.onReady(() => window.DATAFLUX_RUM.init(rumConfig))`. The official browser entry exposes `window.DATAFLUX_RUM` automatically. The extension cannot read an instance confined to an iframe from the top-level page.
+- **CDN integration** is an alternative to npm. Use the loader provided by the console. Keep `rumConfig`, remove the import and replace the last line with `window.DATAFLUX_RUM.onReady(() => window.DATAFLUX_RUM.init(rumConfig))`. The official browser entry exposes `window.DATAFLUX_RUM` automatically. The extension cannot read an instance confined to an iframe from the top-level page.
 - **Sampling and actions**　The `service`, `env` and `version` fields describe your app. The example samples every test session with replay off. Keep your production sampling and privacy settings. `trackUserInteractions: true` enables automatic click capture in the SDK. The extension tracks recent actions independently and manages its own subscription. Live debugging works without replay or calls to `addDebugSession` and `clearDebugSession` in your app.
 - **Optional APM correlation** uses `allowedTracingUrls` to limit SDK trace headers to the intended APIs. Choose a `traceType` your backend supports. Cross-origin APIs must accept the headers, and your backend must send traces to the target workspace. You can inspect RUM events without configuring tracing.
 
-For more options, see the [Guance Web application integration guide](https://docs.guance.com/en/real-user-monitoring/web/app-access/).
+For more options, see the [sample SDK integration guide](https://docs.guance.com/en/real-user-monitoring/web/app-access/).
 
 </details>
 
@@ -166,39 +166,56 @@ For troubleshooting, developers can run this read-only check in the top-level pa
 
 **Collected** means the SDK accepted the event. Cards show when the event occurred. **Last received** shows when the panel received the latest debug events. To detect repeated clicks, the SDK may wait about a second after a single click before producing an Action. The panel displays the event without waiting for a network upload.
 
-**Last batch** shows the most recent visible upload status for this page. A batch can contain many events. HTTP 200 alone cannot confirm individual ingestion. If the Guance viewer initially shows no data, keep the same event ID and time range and click **Refresh** in the viewer a little later. You can leave the original page open without repeating the action.
+**Last batch** shows the most recent visible upload status for this page. A batch can contain many events. HTTP 200 alone cannot confirm individual ingestion. If the RUM viewer initially shows no data, keep the same event ID and time range and click **Refresh** in the viewer a little later. You can leave the original page open without repeating the action.
 
 <details>
-<summary>Example · Find a single HTTP 500 resource in Guance</summary>
+<summary>Example · Find a single HTTP 500 resource in the console</summary>
 
-<img src="docs/images/rum-debug-en.png" width="320" alt="Example order request in RUM debug showing its resource and trace IDs, Guance links and custom attributes">
+<img src="docs/images/rum-debug-en.png" width="320" alt="Example order request in RUM debug showing its resource and trace IDs, console links and custom attributes">
 
 </details>
 
-**Returning from Guance** — Keep the side panel open and switch back to the original browser tab. Debugging pauses while you are away and resumes on the same page with your events, filters and expanded details intact. Events processed while away are skipped. Start debugging separately in each tab, even for identical URLs.
+**Returning from the console** — Keep the side panel open and switch back to the original browser tab. Debugging pauses while you are away and resumes on the same page with your events, filters and expanded details intact. Events processed while away are skipped. Start debugging separately in each tab, even for identical URLs.
 
 Debugging is off by default. It leaves sampling, replay and `beforeSend` unchanged. A green dot shows that debugging stays active in **Records**, **Request history** and **Analyze**. The panel keeps receiving events and linking IDs, then updates the list when you return to **RUM debug**. Each debugged tab keeps its last 100 events in memory. The trash button clears the list and keeps listening. Stopping debugging, pausing or disabling capture, closing the tab, reloading or loading a new document ends debugging for that page. Closing the panel clears all its debug lists.
 
 If the same Fetch response, XHR or error object uniquely matches an event in the same app, session and view, its event ID is added to the record and to request history if enabled. Matched IDs stay with the original records after debugging stops. Custom attribute previews are never included in snapshots or reports.
 
+### Check RUM health and investigate missing data
+
+**Available in the standard build since v0.10.3.** You can run local checks without signing in. Cloud checks require a [registered test build](#check-an-individual-event-in-the-panel) and a temporary read-only grant.
+
+1. Enable capture on your site and open **RUM debug → RUM health**. You can check SDK readiness, the available App ID, session context and the last upload before starting a debug session.
+2. Select **Start debugging**, interact with the page and select **Recheck**. The panel picks the latest sample of each type in the current app, session and view from the debug list. It shows View, Action, Resource, Error and Long Task separately. New arrivals trigger a hint and leave the selected samples in place. Recheck if a sample is evicted.
+3. Expand **Troubleshooting** for suggested checks. In a connected build, select **Check** beside a sample. The sample and its event card share the result, retries and stop control. **Recheck** refreshes local evidence without starting a batch query. Results stay in panel memory.
+
+| Status | Meaning and next step |
+| --- | --- |
+| SDK not detected or incomplete context | Check the SDK script, initialization and session sampling in the top page. Missing IDs alone cannot establish the sampling decision. |
+| Not observed | No sample is available in this view. Check when debugging started, which events are enabled and whether the interaction occurred. A page may have no errors or long tasks. |
+| Session not tracked, filtered by `beforeSend` or SDK rate limit | The SDK reported the reason. These records carry only a type, time and reason. Counts cover the debug list and cannot be tied to a particular view or request. |
+| Collected or HTTP 200 | The SDK accepted the sample or the last upload succeeded. Neither confirms ingestion of an individual event. Use Network to inspect a hidden status. |
+| Not found yet or access denied | Allow for ingestion delay and retry. If still missing or access is denied, check the authorized workspace, application and RUM permissions. Saved links have their own workspace setting. |
+| Found | That sample is visible in the authorized workspace. Select **Found** to open its viewer. Check other samples individually. |
+
 ### Check an individual event in the panel
 
-**Available in registered test builds only.** Public v0.10.2 and standard packages have no cloud controls. Use the same Browser SDK that supports live debugging. The site administrator must first [register the site and extension](docs/guance-connection.en.md).
+**Available in registered test builds only.** The public ZIP includes local checks and omits cloud controls. Use the same Browser SDK that supports live debugging. The site administrator must first [register the site and extension](docs/cloud-connection.en.md).
 
-1. On the business website, start **RUM debug**. When the extension detects a single registered intake site, select **Connect Guance**.
-2. Sign in on the Guance consent page and choose a workspace. The first page lists up to 100 workspaces. Select **Load More** to see the next page. Check the account, site and application, then select **Allow for 15 minutes**. You can close every console tab once connected. Your link preferences stay unchanged.
-3. Expand a View, Action, Resource, Error or Long Task with an exact ID and select **Check in Guance**. A match offers **View event** in the authorized workspace. A View match confirms visibility of the view, not a particular update.
+1. On the business website, start **RUM debug**. When the extension detects a single registered intake site, select **Connect to console**.
+2. Sign in on the consent page and choose a workspace. The first page lists up to 100 workspaces. Select **Load More** to see the next page. Check the account, site and application, then select **Allow for 15 minutes**. You can close every console tab once connected. Your link preferences stay unchanged.
+3. Expand a View, Action, Resource, Error or Long Task with an exact ID and select **Check event**. A match offers **View event** in the authorized workspace. A View match confirms visibility of the view, not a particular update.
 4. **Not found yet** may reflect a delay or restricted visibility. The extension can retry once each at 15, 45 and 90 seconds after the first click. Stop at any time. Incomplete queries, access denial and expiry are shown separately. Select **Disconnect** to end access or **Switch** to authorize another workspace.
 
-### Open Guance from your website
+### Open the console from your website
 
-On a site using the Guance Web RUM SDK, expand **Web RUM** at the top of the panel or inside a record. You don't need an open Guance tab or an API key.
+On a site using the Web RUM SDK, expand **Web RUM** at the top of the panel or inside a record. You don't need an open console tab or an API key.
 
-- **Open the site**. The extension identifies the console from a recognized public RUM intake address visible to the browser. **Open Guance** opens the console home page in a new tab without workspace, application, session or time parameters.
+- **Open the site**. The extension identifies the console from a recognized public RUM intake address visible to the browser. **Open console** opens the console home page in a new tab without workspace, application, session or time parameters.
 - **Find this session**. Click **Set workspace**, check the console URL, enter the workspace ID (`wksp_…`) and save. **View session** filters the session explorer by application and Session ID. The top panel uses the time of the check. An individual record uses the time the request started or the error occurred. Sign in with an account that has access to the workspace.
-- **Use a proxy or private DataKit**. If the extension cannot identify a single site, click **Set Guance site**. Choose or enter a trusted HTTPS console URL such as `https://console.guance.com`. Omit intake URLs, tokens and query parameters.
+- **Use a proxy or private DataKit**. If the extension cannot identify a single site, click **Set console URL**. Enter a trusted HTTPS console URL such as `https://console.example.com`. Omit intake URLs, tokens and query parameters.
 
-Browser X-Ray stores workspace settings on this device for each website, App ID and detected Guance site. For example, the same app can have separate workspaces in CN3 and CN4. Clear the workspace ID and save to open only the home page again. **Reset** clears the current site's link settings. Disabling capture clears all Guance link settings for that website.
+Browser X-Ray stores workspace settings on this device for each website, App ID and detected console. For example, the same app can have separate workspaces in CN3 and CN4. Clear the workspace ID and save to open only the home page again. **Reset** clears the current site's link settings. Disabling capture clears all console link settings for that website.
 
 When the extension identifies a single public console at request start or when an error occurs, it keeps that site with the record. A request that finishes after a region change still uses the original region's workspace settings. Snapshots include the detected public console address only if you select **Include Web RUM IDs**. They omit the workspace ID and intake token.
 
@@ -206,13 +223,13 @@ When the extension identifies a single public console at request start or when a
 
 After setting a workspace ID, expand **Web RUM** in a record or open a live debug event. If saving an order fails, open **This resource** to check the request, then **Replay** to see what happened before the failure. Exact searches open a viewer filtered by the event ID. They require matching data and access.
 
-| Link | What opens in Guance |
+| Link | What opens in the console |
 | --- | --- |
 | View session, View | Search by Session ID or View ID from four hours before to one minute after the event. |
 | This resource, This error, This long task | Search by the Resource ID, Error ID or Long Task ID generated by the SDK. |
 | Resources, Errors | Requests offer **Resources** and JavaScript errors offer **Errors**. Both search by View ID within one minute either side of the request start or error. Use the time and path or error message to identify the right result. |
 | Action, Long tasks | **Action** appears when an Action ID is available. **Long tasks** searches the same View ID and time window for stalls. |
-| APM trace | Search the configured Guance site and workspace by Trace ID within five minutes of the request start. Prefer the matched SDK Trace ID, then a valid ID from the request record. A header explicitly marked unsampled is insufficient. The backend must send traces to this workspace. |
+| APM trace | Search the configured console site and workspace by Trace ID within five minutes of the request start. Prefer the matched SDK Trace ID, then a valid ID from the request record. A header explicitly marked unsampled is insufficient. The backend must send traces to this workspace. |
 | Trace logs | Filter logs by Trace ID within five minutes on either side of the event. Matching logs and access are required. |
 | Error Center · time range | Filter by RUM source and five minutes on either side of the error. Multiple groups may match. Use **This error** to look up the raw event by Error ID. |
 | App source maps | Open source map management for the app. Check the original error details for mapped frames when a matching version and access are available. |
@@ -262,9 +279,9 @@ Search by path, HTTP method, status code, Trace ID, Web RUM ID, error message, o
 
 ### Trace IDs and related records
 
-Expand a record to see the source, protocol and available sampling flag. When a response echoes the same Trace ID, Browser X-Ray fills in missing protocol and sampling information from the request. If the IDs conflict, the valid response ID wins. If the response has no valid ID, the extension uses the request ID. It recognizes `X-Trace-Id`, W3C `traceparent`, Guance `x-gc-trace-id`, DDTrace, Zipkin B3 single and multiple headers, Jaeger and SkyWalking `sw8`. A JavaScript error can also supply a valid string in its own `traceId` or `trace_id` property.
+Expand a record to see the source, protocol and available sampling flag. When a response echoes the same Trace ID, Browser X-Ray fills in missing protocol and sampling information from the request. If the IDs conflict, the valid response ID wins. If the response has no valid ID, the extension uses the request ID. It recognizes `X-Trace-Id`, W3C `traceparent`, `x-gc-trace-id`, DDTrace, Zipkin B3 single and multiple headers, Jaeger and SkyWalking `sw8`. A JavaScript error can also supply a valid string in its own `traceId` or `trace_id` property.
 
-For convertible 64-bit IDs, expand **Decimal** or **Hexadecimal** to copy the other representation. Search accepts either form. In Guance W3C 64-bit mode, the extension displays the decimal RUM ID when both headers represent the same value. It keeps the original hexadecimal ID available for copying and matching related errors. It never truncates 128-bit IDs.
+For convertible 64-bit IDs, expand **Decimal** or **Hexadecimal** to copy the other representation. Search accepts either form. In dual-header W3C 64-bit mode, the extension displays the decimal RUM ID when both headers represent the same value. It keeps the original hexadecimal ID available for copying and matching related errors. It never truncates 128-bit IDs.
 
 When a request and an error have the same Trace ID, use **Related errors** or **Related requests** to jump between them. If several records match, pick one from the list. Matching stays within the selected pages of the current live view or a single saved snapshot. If no ID is available, compare timestamps, paths, response bodies, and stack traces.
 
@@ -274,7 +291,7 @@ Action recording is off by default. Once capture is enabled, click **Actions off
 
 - Failed requests and JavaScript errors in **Records**, as well as all requests in **Request history**, can include up to **20 actions from the previous 60 seconds**. For requests, the cutoff is when the request started. For errors, it is when the error occurred. Actions taken while waiting for a response are excluded from that request's history.
 - The extension records navigation, clicks, typing, selections, and switches between tabs within the page. It groups continuous typing and rapid repeated clicks. It records control names and omits typed values, selected values, and URL query strings. It skips sensitive fields such as passwords and verification codes, as well as rich-text editors.
-- The extension first looks for a fixed name on the control or an ancestor, such as `data-guance-action-name="Save order"`. Keep user input, personal names, and business identifiers out of this attribute.
+- The extension first looks for a fixed name on the control or an ancestor, such as `data-action-name="Save order"`. Keep user input, personal names, and business identifiers out of this attribute.
 - If no usable fixed name is available, the extension checks labels, button text, accessible names, and icon hints for familiar control names. For dynamic text, it may keep only the verb, such as **Save**, or use a label such as **Button #1**. It numbers recognized custom dropdowns and options to avoid recording the selected text.
 - Turning off action recording clears the rolling history. Actions already attached to a record stay with that record. In **Records**, successful slow requests and canceled requests have no action history.
 
@@ -307,7 +324,7 @@ The extension can preview text and JSON responses from Fetch or XMLHttpRequest c
 ## Permissions and privacy
 
 - **Website access.** The extension requests HTTP and HTTPS access so it can capture cross-origin API calls. You enable capture separately for each origin. Changing the scheme, host, or port creates a different origin. Cross-origin Fetch and XHR calls from the top-level page are included automatically. Restricting site access in your browser can leave gaps in capture.
-- **Local installation check.** Starting with v0.10.2, the [Web RUM guide](docs/guance-connection.en.md#open-the-debugging-guide-in-the-console) can detect the extension on supported consoles and local development hosts even with capture off. The check only signals availability. It sends no network request, starts no capture and grants no cloud access.
+- **Local installation check.** Starting with v0.10.2, the [Web RUM guide](docs/cloud-connection.en.md#open-the-debugging-guide-in-the-console) can detect the extension on supported consoles and local development hosts even with capture off. The check only signals availability. It sends no network request, starts no capture and grants no cloud access.
 - **Optional cloud checks.** Registered builds use `identity` for consent and `offscreen` to keep an active connection in memory. Connection includes the App ID. Each manual check and its bounded retries send the capability name, event type, event ID and occurrence time to the registered API. The temporary credential stays in background memory. The panel receives a connection summary. Extension storage, snapshots and exports exclude the credential. Closing the console keeps access active. Reconnect after a browser restart, extension reload or expiry. If only local removal is confirmed, remote access may last until expiry. If local removal is uncertain, checks pause. Select **Retry disconnect**.
 - **Live records.** Each tab keeps up to 100 entries in **Records**. **Request history** separately keeps up to **200 requests per tab** from the last **10 minutes**. All sites and tabs share a history budget of about **4 MiB**, so older requests can disappear sooner. Closing a tab clears its temporary records. Restarting the browser or reloading the extension clears all temporary records.
 - **Session storage.** When space runs low, the extension clears older request history entries first, followed by older failure previews and, if needed, the oldest entries in **Records**. If the panel reports a write failure, some entries may be missing. Saved snapshots are unaffected.

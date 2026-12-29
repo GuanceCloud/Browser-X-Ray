@@ -1,10 +1,10 @@
 import { pick } from './i18n.js'
-import { guanceLink } from './rum.js'
+import { consoleLink } from './rum.js'
 import { eventRequest, nextAttempt, sites } from './cloud-sites.js'
 
 const label = (status, time) => ({
   checking: pick('正在核验…', 'Checking…'),
-  found: pick('云端已查到', 'Found in Guance'),
+  found: pick('云端已查到', 'Event found'),
   not_found_yet: pick('暂未查到，可能有延迟或可见性限制。', 'Not found yet. Data may be delayed or restricted.'),
   invalid_token: pick('授权已失效，请重新连接。', 'Access expired. Please reconnect.'),
   access_denied: pick('无法访问，请核对空间、应用和查询权限。', 'Check the workspace, application and query permissions.'),
@@ -61,7 +61,7 @@ function call(state, action, event) {
   }).catch(() => ({ error: 'offline' }))
 }
 
-export function cloudPanel(box, clock) {
+export function cloudPanel(box, clock, onChange) {
   let state
   if (sites.length) chrome.runtime.onMessage.addListener(message => {
     if (message?.type === 'xray-grant-ended') grantEnded(state, message.id)
@@ -113,7 +113,7 @@ export function cloudPanel(box, clock) {
     const info = action === 'disconnect' ? null : s.info
     const uncertain = s.notice === 'disconnect_unknown'
     const heading = node('div', '', 'cloud-heading')
-    const title = info && !uncertain ? pick('已连接观测云', 'Guance connected') : pick('云端核验', 'Cloud checks')
+    const title = info && !uncertain ? pick('已连接控制台', 'Console connected') : pick('云端核验', 'Cloud checks')
     heading.append(node('strong', title))
     if (uncertain) {
       heading.append(button(pick('重试断开', 'Retry disconnect'), () => change(s, 'disconnect')))
@@ -122,7 +122,7 @@ export function cloudPanel(box, clock) {
       heading.append(button(pick('断开', 'Disconnect'), () => change(s, 'disconnect'), !!action))
     } else {
       const text = action === 'disconnect' ? pick('正在断开…', 'Disconnecting…') :
-        action === 'connect' ? pick('等待授权…', 'Waiting…') : pick('连接观测云', 'Connect Guance')
+        action === 'connect' ? pick('等待授权…', 'Waiting…') : pick('连接控制台', 'Connect to console')
       heading.append(button(text, () => change(s, 'connect'), !!action))
     }
     box.replaceChildren(heading)
@@ -149,6 +149,7 @@ export function cloudPanel(box, clock) {
       const row = event.card?.querySelector('.cloud-event')
       if (row) renderRow(row, event)
     }
+    onChange?.()
   }
 
   function install(s, info, notice) {
@@ -208,17 +209,57 @@ export function cloudPanel(box, clock) {
     void change(state, 'status')
   }
 
-  function renderRow(row, event) {
+  // The health view and the event card share a single foreground job, result
+  // cache, cooldown and grant. Reading either view never starts a check.
+  function connection() {
     const s = state
-    const request = s && eventRequest(event, s.ctx)
-    row.hidden = true
-    row.replaceChildren()
-    if (!request || !s.info || s.action === 'disconnect' || s.notice === 'disconnect_unknown' ||
-        !s.info.eventTypes.includes(request.eventType)) return
-    row.hidden = false
+    if (!s) return
+    const connected = !!s.info && !s.action && s.notice !== 'disconnect_unknown' && s.info.expiresAtMs > Date.now()
+    return {
+      connected, action: s.action, notice: s.notice,
+      checking: s.request?.event.type,
+      workspaceDiffers: connected && !!s.saved && s.saved !== s.info.workspace
+    }
+  }
+
+  function checkFor(event) {
+    const s = state
+    const info = s?.info
+    if (!info || s.action === 'disconnect' || s.notice === 'disconnect_unknown' || info.expiresAtMs <= Date.now()) return
+    const request = eventRequest(event, s.ctx)
+    if (!request || !info.eventTypes.includes(request.eventType)) return
     const key = JSON.stringify(request)
     const result = s.results.get(key)
-    const checking = s.request?.key === key
+    const active = s.request?.key === key ? s.request : null
+    if (result?.status === 'found') {
+      return { result, href: consoleLink(s.ctx.site, info.workspace, event.ids, event.date, event.type) }
+    }
+    return {
+      result, checking: !!active,
+      disabled: !active && (!!s.request || !!s.action || s.blockedUntil > Date.now()),
+      toggle() {
+        if (s !== state || s.info !== info || s.action || s.notice === 'disconnect_unknown' ||
+            info.expiresAtMs <= Date.now()) return
+        if (active) {
+          if (s.request !== active) return
+          stopRequest(s)
+          return renderRows(s)
+        }
+        if (s.request || s.blockedUntil > Date.now() || !s.debug.events.includes(event) ||
+            s.results.get(key) !== result) return
+        const job = s.request = { key, request, event, start: Date.now() }
+        void run(s, job)
+      }
+    }
+  }
+
+  function renderRow(row, event) {
+    row.hidden = true
+    row.replaceChildren()
+    const check = checkFor(event)
+    if (!check) return
+    row.hidden = false
+    const { result, checking } = check
     if (result) {
       const text = node('span', label(result.status), result.status === 'found' ? 'cloud-found' : '')
       if (result.checkedAtMs) text.title = clock(result.checkedAtMs)
@@ -227,28 +268,18 @@ export function cloudPanel(box, clock) {
         row.append(node('span', label('waiting', clock(result.next))))
       }
       if (result.status === 'found') {
-        text.append(' · ' + s.info.workspaceName)
+        text.append(' · ' + state.info.workspaceName)
         const link = node('a', pick('查看原始事件', 'View event'))
         link.target = '_blank'
         link.rel = 'noopener noreferrer'
-        link.href = guanceLink(s.ctx.site, s.info.workspace, event.ids, event.date, event.type)
+        link.href = check.href
         row.append(link)
         return
       }
     }
-    if (checking) {
-      row.append(button(pick('停止核验', 'Stop check'), () => {
-        stopRequest(s)
-        renderRows(s)
-      }))
-    } else {
-      const text = result ? pick('重新核验', 'Check again') : pick('核验入库', 'Check in Guance')
-      row.append(button(text, () => {
-        if (s !== state || !s.info || s.action || s.request || s.blockedUntil > Date.now()) return
-        const job = s.request = { key, request, event, start: Date.now() }
-        void run(s, job)
-      }, !!s.request || !!s.action || s.blockedUntil > Date.now()))
-    }
+    const text = checking ? pick('停止核验', 'Stop check') :
+      result ? pick('重新核验', 'Check again') : pick('核验入库', 'Check event')
+    row.append(button(text, check.toggle, check.disabled))
   }
 
   async function run(s, job) {
@@ -291,5 +322,5 @@ export function cloudPanel(box, clock) {
     renderRow(row, event)
   }
 
-  return { enabled: sites.length > 0, update, clear, addRow }
+  return { enabled: sites.length > 0, update, clear, addRow, connection, checkFor }
 }

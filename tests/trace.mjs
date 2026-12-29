@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { alternateTrace, findTrace, mergeTrace } from '../trace.js'
+import { alternateTrace, findTrace, mergeTrace, protocolLabel } from '../trace.js'
 
 const span = '0123456789abcdef'
 const trace = 'abcdef0123456789'
@@ -10,7 +10,7 @@ const parent = '00-' + padded + '-' + span + '-01'
 const read = (fields, source = '请求头') =>
   findTrace(Object.entries(fields).map(([name, value]) => ({ name, value })), source)
 
-test('Guance 64-bit W3C keeps the exact decimal RUM ID only for matching headers', () => {
+test('Dual-header 64-bit W3C keeps the exact decimal RUM ID only for matching headers', () => {
   const result = read({ Traceparent: parent, 'X-GC-Trace-ID': max })
   assert.deepEqual(result, {
     traceId: max, traceSource: '请求头 x-gc-trace-id', traceProtocol: 'W3C 64-bit', traceSampled: true
@@ -22,7 +22,11 @@ test('Guance 64-bit W3C keeps the exact decimal RUM ID only for matching headers
     assert.equal(standard.traceProtocol, 'W3C')
     assert.deepEqual(alternateTrace(standard), { base: 10, value: max })
   }
-  assert.equal(read({ 'x-gc-trace-id': max }).traceId, max)
+  const standalone = read({ 'x-gc-trace-id': max })
+  assert.equal(standalone.traceId, max)
+  assert.equal(standalone.traceProtocol, 'X-GC-Trace-ID')
+  assert.equal(protocolLabel('Guance'), standalone.traceProtocol)
+  assert.deepEqual(alternateTrace({ traceId: max, traceProtocol: 'Guance' }), alternateTrace(standalone))
   const full = read({ traceparent: '00-' + trace + span + '-' + span + '-02' })
   assert.equal(full.traceId, trace + span)
   assert.equal(full.traceSampled, false)

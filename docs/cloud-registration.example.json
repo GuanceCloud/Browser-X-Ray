@@ -5,6 +5,6 @@
     "console": "https://console.region.example",
     "api": "https://api.region.example",
     "intakes": ["https://rum.region.example"],
-    "redirectUri": "https://napckkknfddifhfogahkgngpdjgaggkd.chromiumapp.org/guance"
+    "redirectUri": "https://napckkknfddifhfogahkgngpdjgaggkd.chromiumapp.org/browser-xray"
   }
 ]

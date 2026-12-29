@@ -1,9 +1,9 @@
 import { SLOW_REQUEST_MS, isSlowRequest as slow } from './network.js'
-import { alternateTrace } from './trace.js'
+import { alternateTrace, protocolLabel } from './trace.js'
 import { redactText } from './responses.js'
 import { SNAPSHOT_RETENTION_MS } from './snapshots.js'
 import { applyLanguage, locale, pick, t } from './i18n.js'
-import { consoleOrigin, diagnoseRum, guanceLink, rumConsoles, rumViewKey, validWorkspace } from './rum.js'
+import { consoleOrigin, diagnoseRum, consoleLink, rumViewKey, validWorkspace } from './rum.js'
 import { readDebug, startDebug } from './rum-debug.js'
 import { cloudPanel } from './cloud-panel.js'
 
@@ -16,7 +16,7 @@ const types = byId('type-filter')
 const list = byId('events')
 const timeline = byId('recall-events').firstElementChild
 const dialog = byId('action-dialog')
-const guanceDialog = byId('guance-dialog')
+const consoleDialog = byId('console-dialog')
 const languageSelect = byId('language')
 let clock
 function setLanguage(preference) {
@@ -152,13 +152,13 @@ function showSettings(open) {
 
 settingsToggle.addEventListener('click', () => showSettings(settings.hidden))
 document.addEventListener('keydown', event => {
-  if (event.key === 'Escape' && !settings.hidden && !dialog.open && !guanceDialog.open) {
+  if (event.key === 'Escape' && !settings.hidden && !dialog.open && !consoleDialog.open) {
     showSettings(false)
     settingsToggle.focus()
   }
 })
 document.addEventListener('click', event => {
-  if (settings.hidden || dialog.open || guanceDialog.open) return
+  if (settings.hidden || dialog.open || consoleDialog.open) return
   if (!settings.contains(event.target) && !settingsToggle.contains(event.target)) {
     showSettings(false)
   }
@@ -224,7 +224,7 @@ function traceDetails(event) {
   const label = element('div', 'trace-line')
   label.append(element('strong', '', 'Trace ID'))
   if (event.traceProtocol && event.traceProtocol !== 'X-Trace-ID') {
-    label.append(element('span', '', event.traceProtocol))
+    label.append(element('span', '', protocolLabel(event.traceProtocol)))
     label.append(element('span', 'trace-sample', samplingLabel(event.traceSampled)))
   }
   const value = element('code', '', event.traceId)
@@ -269,33 +269,32 @@ function rumRows(fields) {
   return box
 }
 
-// A customer origin and App ID can occur in more than one Guance region.
-const guanceRows = new WeakMap()
-const siteInput = byId('guance-site')
-const workspaceInput = byId('guance-workspace')
+// A customer origin and App ID can occur in more than one region.
+const consoleRows = new WeakMap()
+const siteInput = byId('console-site')
+const workspaceInput = byId('console-workspace')
 let guanceTargets = {}
 let editingTarget
-for (const site of new Set(rumConsoles.values())) byId('guance-sites').append(new Option(site, site))
 
-function guanceAnchor(className) {
+function consoleAnchor(className) {
   const link = element('a', className)
   link.target = '_blank'
   link.rel = 'noopener noreferrer'
   return link
 }
 
-function guanceRow(origin, ids, timestamp, kind, occurredAt = timestamp, traceId) {
-  const row = element('div', 'guance-row')
-  const edit = element('button', 'guance-edit')
+function consoleRow(origin, ids, timestamp, kind, occurredAt = timestamp, traceId) {
+  const row = element('div', 'console-row')
+  const edit = element('button', 'console-edit')
   edit.type = 'button'
   edit.setAttribute('aria-haspopup', 'dialog')
   const scope = { origin, ids, timestamp, kind, occurredAt, traceId, key: origin + '/' + ids?.appId }
-  guanceRows.set(row, scope)
-  edit.addEventListener('click', () => editGuance(scope))
-  const replay = guanceAnchor('guance-target')
+  consoleRows.set(row, scope)
+  edit.addEventListener('click', () => editConsole(scope))
+  const replay = consoleAnchor('console-target')
   replay.dataset.target = 'replay'
-  row.append(guanceAnchor('guance-link'), replay, edit, element('div', 'guance-shortcuts'))
-  updateGuanceRow(row)
+  row.append(consoleAnchor('console-link'), replay, edit, element('div', 'console-shortcuts'))
+  updateConsoleRow(row)
   return row
 }
 
@@ -313,7 +312,7 @@ function targetsBySite(key) {
   return targets ?? {}
 }
 
-function guanceTarget({ origin, ids, key }) {
+function consoleTarget({ origin, ids, key }) {
   const detected = ids?.site ?? (origin === current.origin && matchesCurrentRum(ids) ? lastRum?.console : undefined)
   const slot = detected || 'manual'
   const saved = ids && targetsBySite(key)[slot]
@@ -321,9 +320,9 @@ function guanceTarget({ origin, ids, key }) {
     { detected, slot, site: detected }
 }
 
-function updateGuanceRow(row) {
-  const scope = guanceRows.get(row)
-  const { site, workspace } = guanceTarget(scope)
+function updateConsoleRow(row) {
+  const scope = consoleRows.get(row)
+  const { site, workspace } = consoleTarget(scope)
   // Re-checking the SDK must not remove a focused link in an unchanged card.
   const destination = JSON.stringify([site, workspace, locale])
   if (scope.destination === destination) return
@@ -339,20 +338,20 @@ function updateGuanceRow(row) {
     resource: pick('本条资源', 'This resource'), error: pick('本条错误', 'This error'),
     long_task: pick('本条长任务', 'This long task')
   }
-  const url = guanceLink(site, workspace, ids, scope.timestamp, primary)
+  const url = consoleLink(site, workspace, ids, scope.timestamp, primary)
   const linked = !!url && validWorkspace(workspace) && !!scope.ids
   link.hidden = !url
   if (linked) link.dataset.target = primary
   else delete link.dataset.target
   if (url) {
     link.href = url
-    const label = linked ? labels[primary] : pick('打开观测云', 'Open Guance')
+    const label = linked ? labels[primary] : pick('打开控制台', 'Open console')
     link.replaceChildren(label, icon('external-link'))
     link.title = pick('在新标签页打开 ', 'Open in a new tab · ') + new URL(url).host
   } else link.removeAttribute('href')
   edit.hidden = !scope.ids
-  edit.title = t('观测云跳转设置')
-  const editLabel = !url ? pick('设置观测云站点', 'Set Guance site') :
+  edit.title = t('控制台跳转设置')
+  const editLabel = !url ? pick('设置控制台地址', 'Set console URL') :
     linked ? pick('跳转设置', 'Link settings') : pick('设置空间', 'Set workspace')
   edit.setAttribute('aria-label', editLabel)
   edit.replaceChildren(icon('settings'), element('span', '', editLabel))
@@ -362,15 +361,15 @@ function updateGuanceRow(row) {
     replay.removeAttribute('href')
     return
   }
-  replay.href = guanceLink(site, workspace, scope.ids, scope.occurredAt, 'replay')
+  replay.href = consoleLink(site, workspace, scope.ids, scope.occurredAt, 'replay')
   replay.replaceChildren(pick('回放现场', 'Replay'), icon('external-link'))
   replay.title = replay.textContent + ' · ' + link.title
 
   const add = (target, label = labels[target]) => {
     if (primary === target) return
-    const href = guanceLink(site, workspace, scope.ids, scope.timestamp, target, scope.traceId)
+    const href = consoleLink(site, workspace, scope.ids, scope.timestamp, target, scope.traceId)
     if (!href) return
-    const anchor = guanceAnchor('guance-target')
+    const anchor = consoleAnchor('console-target')
     anchor.dataset.target = target
     anchor.href = href
     anchor.title = label + ' · ' + link.title
@@ -402,48 +401,51 @@ function updateGuanceRow(row) {
     'Open the original error to see mapped frames if a matching source map exists. Error Center filters by time and RUM source.')))
 }
 
-function refreshGuanceRows() {
+function refreshConsoleRows() {
   refreshCloud()
   // Filters and mode switches detach cards without discarding them.
   for (const view of [liveView, recallView, savedView]) {
     if (!view) continue
     for (const card of view.cards.values()) {
-      const row = card.querySelector('.guance-row')
-      if (row) updateGuanceRow(row)
+      const row = card.querySelector('.console-row')
+      if (row) updateConsoleRow(row)
     }
   }
-  const diagnostic = byId('rum-result').querySelector('.guance-row')
-  if (diagnostic) updateGuanceRow(diagnostic)
+  const diagnostic = byId('rum-result').querySelector('.console-row')
+  if (diagnostic) updateConsoleRow(diagnostic)
   if (analysisPane) {
-    for (const row of byId('analysis').querySelectorAll('.guance-row')) updateGuanceRow(row)
+    for (const row of byId('analysis').querySelectorAll('.console-row')) updateConsoleRow(row)
   }
   for (const event of debugging?.events ?? []) {
-    const row = event.card?.querySelector('.guance-row')
-    if (row) updateGuanceRow(row)
+    const row = event.card?.querySelector('.console-row')
+    if (row) updateConsoleRow(row)
   }
 }
 
-function editGuance(scope) {
-  const { site, detected, workspace, slot, saved } = guanceTarget(scope)
+function editConsole(scope) {
+  const { site, detected, workspace, slot, saved } = consoleTarget(scope)
   editingTarget = { key: scope.key, slot }
-  byId('guance-scope').textContent = new URL(scope.origin).host + ' · ' + scope.ids.appId
-  byId('guance-detection').textContent = detected
+  // Offer only destinations for this app, never a provider's full region list.
+  const choices = new Set([detected, ...Object.values(targetsBySite(scope.key)).map(item => item?.site)])
+  byId('console-sites').replaceChildren(...[...choices].filter(consoleOrigin).map(url => new Option(url, url)))
+  byId('console-scope').textContent = new URL(scope.origin).host + ' · ' + scope.ids.appId
+  byId('console-detection').textContent = detected
     ? pick('上报地址对应 ', 'Detected from intake · ') + new URL(detected).host
-    : pick('无法自动识别，请选择或填写可信的 HTTPS 控制台地址。', 'Site unknown. Choose or enter a trusted HTTPS console URL.')
+    : pick('无法自动识别，请填写可信的 HTTPS 控制台地址。', 'Site unknown. Enter a trusted HTTPS console URL.')
   siteInput.value = site || ''
   workspaceInput.value = workspace || ''
-  byId('guance-error').textContent = ''
-  byId('reset-guance').hidden = !saved
-  guanceDialog.showModal()
+  byId('console-error').textContent = ''
+  byId('reset-console').hidden = !saved
+  consoleDialog.showModal()
   const firstField = site ? workspaceInput : siteInput
   firstField.focus()
 }
 
-async function saveGuance(reset) {
+async function saveConsole(reset) {
   const { key, slot } = editingTarget
   const site = consoleOrigin(siteInput.value.trim())
   const workspace = workspaceInput.value.trim()
-  const warning = byId('guance-error')
+  const warning = byId('console-error')
   if (!reset && !site) {
     warning.textContent = pick('请填写 HTTPS 控制台地址，不含路径、账号或参数。', 'Enter an HTTPS console URL without a path, credentials or parameters.')
     siteInput.focus()
@@ -462,23 +464,23 @@ async function saveGuance(reset) {
   else delete targets[key]
   try {
     await chrome.storage.local.set({ guanceTargets: targets })
-    guanceDialog.close()
+    consoleDialog.close()
   } catch {
     warning.textContent = pick('无法保存跳转设置，请重试。', 'Could not save link settings. Try again.')
   }
 }
 
-byId('guance-form').addEventListener('submit', event => {
+byId('console-form').addEventListener('submit', event => {
   event.preventDefault()
-  void saveGuance(false)
+  void saveConsole(false)
 })
-byId('reset-guance').addEventListener('click', () => void saveGuance(true))
-byId('cancel-guance').addEventListener('click', () => guanceDialog.close())
-guanceDialog.addEventListener('close', () => {
-  if (guanceDialog.open) return
+byId('reset-console').addEventListener('click', () => void saveConsole(true))
+byId('cancel-console').addEventListener('click', () => consoleDialog.close())
+consoleDialog.addEventListener('close', () => {
+  if (consoleDialog.open) return
   editingTarget = undefined
-  byId('guance-form').reset()
-  byId('guance-scope').textContent = byId('guance-detection').textContent = ''
+  byId('console-form').reset()
+  byId('console-scope').textContent = byId('console-detection').textContent = ''
 })
 
 function rumDetails(event) {
@@ -491,7 +493,7 @@ function rumDetails(event) {
   const copy = copyButton(() => fields.map(([key, id]) => key + ': ' + id).join('\n'),
     ' Web RUM ID', false, pick('复制关联信息', 'Copy Web RUM IDs'))
   copy.className = 'copy-rum'
-  details.append(rumRows(fields), guanceRow(event.origin, ids, trailDeltaBase(event), event.kind, event.timestamp,
+  details.append(rumRows(fields), consoleRow(event.origin, ids, trailDeltaBase(event), event.kind, event.timestamp,
     event.traceSampled === false ? undefined : event.traceId), copy)
   details.addEventListener('toggle', () => {
     if (details.open && !snapshot && (!lastRum?.console || !matchesCurrentRum(ids))) void checkRum()
@@ -508,7 +510,7 @@ let diagnosticText
 function rumChecks({ version, ids, missing, recording, http, multipleIntakes, console: site, traffic }) {
   const names = { appId: 'App ID', sessionId: 'Session ID', viewId: 'View ID' }
   const trace = !traffic ? pick('暂时无法检测', 'Check unavailable') :
-    traffic.protocol ? traffic.protocol + ' · ' + samplingLabel(traffic.sampled) :
+    traffic.protocol ? protocolLabel(traffic.protocol) + ' · ' + samplingLabel(traffic.sampled) :
     traffic.observed ? pick('未见追踪头', 'None observed') : pick('未观察到接口请求', 'No API calls observed')
   const rows = [
     ['SDK', version || pick('接口已就绪', 'API ready')],
@@ -529,7 +531,7 @@ function rumChecks({ version, ids, missing, recording, http, multipleIntakes, co
     'The browser may hide cross-origin status codes. Check the intake in Network.'))
   if (http == null) tips.push(pick('尚未看到上报。操作页面并稍后重查，代理改写路径也可能影响识别。',
     'Use the page and check again after the next upload. A proxy may rewrite the intake path.'))
-  if (!site && http != null) tips.push(pick('无法确定唯一的观测云站点，可按应用手动设置控制台地址。',
+  if (!site && http != null) tips.push(pick('无法确定唯一的控制台站点，可按应用手动设置控制台地址。',
     'The site is ambiguous or private. Set the console URL for this app manually.'))
   if (traffic?.sampled === false) tips.push(pick('请求头标记为未采样，RUM 资源记录可能没有 Trace ID。请按 View ID 和请求时间查找。',
     'The header indicates no sampling. The RUM resource may lack a Trace ID. Search by View ID and request time.'))
@@ -546,6 +548,7 @@ function rumChecks({ version, ids, missing, recording, http, multipleIntakes, co
 function renderRum(data) {
   lastRum = data
   renderDebugStatus()
+  healthPane?.render('probe')
   const { status, ids } = data
   const label = {
     linked: pick('已关联', 'Linked'),
@@ -585,13 +588,13 @@ function renderRum(data) {
       box.append(rumRows(fields))
       for (const [key, id] of fields) lines.push(key + ': ' + id)
     }
-    if (ids || data.console) box.append(guanceRow(current.origin, ids, data.checkedAt))
+    if (ids || data.console) box.append(consoleRow(current.origin, ids, data.checkedAt))
   }
-  refreshGuanceRows()
+  refreshConsoleRows()
   const hint = {
     linked: pick('仅检查当前页面。请求头和上报状态码不能确认数据已入库。', 'Current document only. Trace headers and HTTP status do not confirm ingestion.'),
     detected: pick('SDK 未返回完整的关联信息，请检查初始化和会话采样设置。', 'The SDK returned incomplete context. Check initialization and session sampling.'),
-    absent: pick('当前页面未发现 DATAFLUX_RUM。插件仍可独立采集。', 'No DATAFLUX_RUM on this page. Local capture still works.'),
+    absent: pick('未检测到兼容的 Web RUM SDK。仍可在本机采集。', 'No compatible Web RUM SDK detected. Local capture still works.'),
     pending: pick('页面尚未提供可用的 SDK 接口，请稍后重新检测。', 'The SDK API is not ready. Check again shortly.'),
     unavailable: pick('请在页面加载完成后重新检测。', 'Check again once the page has loaded.')
   }[status]
@@ -679,7 +682,7 @@ function failed(event) {
 }
 
 function traceFields(event) {
-  return [event.traceId, alternateTrace(event)?.value, event.traceProtocol, event.traceSource, event.traceRequestSource]
+  return [event.traceId, alternateTrace(event)?.value, protocolLabel(event.traceProtocol), event.traceSource, event.traceRequestSource]
 }
 
 function matchesQuery(event, rawQuery) {
@@ -1232,7 +1235,9 @@ function renderTimeline(events, view) {
 const suspendedDebug = new Map()
 let debugging
 let debugNotice
-const cloud = cloudPanel(byId('cloud-checks'), ts => clock.format(ts))
+const healthBox = byId('rum-health')
+let healthPane
+const cloud = cloudPanel(byId('cloud-checks'), ts => clock.format(ts), () => healthPane?.render())
 function debugVisible() {
   return debugActive && !byId('live').hidden && !snapshot
 }
@@ -1242,38 +1247,84 @@ function refreshCloud(relabel) {
   const active = debugVisible() && debugging?.ready
   if (!active || !lastRum?.ids) return cloud.clear()
   const key = debugging.origin + '/' + lastRum.ids.appId
-  const saved = guanceTarget({ origin: debugging.origin, ids: lastRum.ids, key })
+  const saved = consoleTarget({ origin: debugging.origin, ids: lastRum.ids, key })
   cloud.update(debugging, lastRum, saved.workspace, relabel)
 }
 const debugList = byId('debug-events')
+// Chrome reparses the external sprite for each new <use> in the live list.
+const debugChevron = byId('debug-chevron').content
 const debugType = byId('debug-type')
 const debugSearch = byId('debug-search')
 const debugTypes = { view: 'View', action: 'Action', resource: 'Resource', error: 'Error', long_task: 'Long Task' }
 
+function closeHealth() {
+  healthBox.open = false
+  healthPane = undefined
+  const host = byId('health-result')
+  if (host.firstChild) host.replaceChildren()
+}
+
+function healthUnavailable() {
+  healthPane = undefined
+  if (healthBox.open) byId('health-result').textContent = pick('检查暂不可用，请收起后重试。', 'Close and reopen this section to try again.')
+}
+
+healthBox.addEventListener('toggle', async () => {
+  if (!healthBox.open || !debugVisible() || current.paused) return closeHealth()
+  const host = byId('health-result')
+  try {
+    // Fetch local styles and the optional module together on first open.
+    if (!byId('health-styles')) {
+      const stylesheet = document.createElement('link')
+      stylesheet.id = 'health-styles'
+      stylesheet.rel = 'stylesheet'
+      stylesheet.href = './health.css'
+      document.head.append(stylesheet)
+    }
+    const { createHealth } = await import('./health-panel.js')
+    if (!healthBox.open || healthPane || !debugVisible() || current.paused) return
+    healthPane = createHealth(host, {
+      element, icon, debugTypes, cloud, checkRum, clock: ts => clock.format(ts),
+      page: () => lastRum, debug: () => debugging, unavailable: healthUnavailable
+    })
+    healthPane.render()
+  } catch {
+    healthUnavailable()
+  }
+})
+
+function debugText(id, text) {
+  const node = byId(id)
+  if (node.textContent !== text) node.textContent = text
+}
+
 function renderDebugStatus() {
   const live = !!debugging?.ready
   refreshCloud()
-  byId('rum-debug-tab').classList.toggle('enabled', live)
-  byId('debug-intro').hidden = live
-  byId('debug-live').hidden = !live
+  if (byId('debug-live').hidden === live) {
+    byId('rum-debug-tab').classList.toggle('enabled', live)
+    byId('debug-intro').hidden = live
+    byId('debug-live').hidden = !live
+  }
   if (live) {
     if (!debugVisible()) return
     const { events, lost, receivedAt } = debugging
     const latest = events.find(e => e.ids)
     const app = byId('debug-app')
-    app.textContent = app.title = latest?.ids.appId || lastRum?.ids?.appId || ''
+    const appId = latest?.ids.appId || lastRum?.ids?.appId || ''
+    if (app.title !== appId) app.textContent = app.title = appId
     const filtered = events.filter(e => e.reason).length
     const count = events.length - filtered
-    byId('debug-count').textContent = pick('已采集 ' + count + ' · 已过滤 ' + filtered,
+    debugText('debug-count', pick('已采集 ' + count + ' · 已过滤 ' + filtered,
       count + ' collected · ' + filtered + ' filtered') +
       (lost ? pick(' · 已移除 ' + lost, ' · ' + lost + ' evicted') : '') +
-      (receivedAt ? pick(' · 最近收到 ', ' · Last received ') + formatClockMs(receivedAt) : '')
+      (receivedAt ? pick(' · 最近收到 ', ' · Last received ') + formatClockMs(receivedAt) : ''))
     const http = lastRum?.http
     const result = http ? 'HTTP ' + http : http === 0 ? pick('状态不可见', 'status hidden') : pick('未观察到', 'not observed')
-    byId('debug-intake').textContent = !byId('cloud-checks').hidden ?
+    debugText('debug-intake', !byId('cloud-checks').hidden ?
       pick('最近批次上报 ' + result + ' · 单条事件需单独核验', 'Last batch · ' + result + '. Check individual events separately.') :
-      pick('最近批次上报 ' + result + '，单条入库请到观测云核对。',
-      'Last batch · ' + result + '. Check Guance for individual events.')
+      pick('最近批次上报 ' + result + '，单条入库请到控制台核对。',
+      'Last batch · ' + result + '. Check individual events in the console.'))
     byId('debug-clear').disabled = !events.length
     return
   }
@@ -1281,7 +1332,7 @@ function renderDebugStatus() {
   const reason = current.paused ? 'paused' : debugNotice ?? (lastRum?.status === 'absent' ? 'absent' : '')
   const tips = {
     paused: pick('已暂停采集。请先恢复采集。', 'Resume capture to start debugging.'),
-    absent: pick('未检测到 DATAFLUX_RUM。请在接入 Web RUM 的页面重试。', 'No DATAFLUX_RUM detected. Try a site with Web RUM.'),
+    absent: pick('未检测到兼容的 Web RUM SDK。请检查页面的 SDK 接入情况。', 'No compatible Web RUM SDK detected. Check the SDK setup on this page.'),
     refresh: pick('请刷新业务页面以加载新版采集脚本。', 'Reload the page to update the capture script.'),
     unsupported: pick('请确认 Web RUM 已初始化并支持实时调试。旧版 SDK 仍可使用接入自检和页面范围查询。',
       'Check that Web RUM is ready and supports live debugging. Older SDKs still support checks and view-based queries.'),
@@ -1314,7 +1365,7 @@ function debugCard(event) {
     event.status === 0 ? pick('状态不可见', 'Status hidden') : String(event.status)))
   if (ms != null && !reason) line.append(element('span', 'debug-duration', formatDuration(ms)))
   line.append(element('time', '', formatClockMs(date)))
-  if (!reason) line.append(icon('chevron-right'))
+  if (!reason) line.append(debugChevron.cloneNode(true))
   const name = element('div', 'debug-name', title)
   name.title = title
   header.append(line, name)
@@ -1340,7 +1391,7 @@ function debugCard(event) {
       const kind = type === 'resource' ? 'request' : type
       const at = type === 'resource' ? date + (ms || 0) : date
       cloud.addRow(body, event)
-      body.append(guanceRow(current.origin, ids, date, kind, at, event.traceId))
+      body.append(consoleRow(current.origin, ids, date, kind, at, event.traceId))
     }
     if (event.fields.length) {
       body.append(element('strong', 'debug-attributes', pick('自定义属性', 'Custom attributes')))
@@ -1364,6 +1415,7 @@ function debugCard(event) {
 function setDebugVisible(visible) {
   const view = byId('rum-debug')
   if (view.hidden === !visible) return
+  if (!visible) closeHealth()
   if (visible && debugging?.background) {
     void readDebug(debugging, 'foreground').catch(() => {})
   }
@@ -1376,7 +1428,7 @@ function setDebugVisible(visible) {
   }
 }
 
-function renderDebugEvents(relabel = false) {
+function renderDebugEvents(relabel = false, added = 0) {
   if (relabel) refreshCloud(true)
   if (!debugging?.ready || !debugVisible()) {
     if (debugging?.ready) debugging.dirty = true
@@ -1388,8 +1440,15 @@ function renderDebugEvents(relabel = false) {
   debugging.dirty = false
   const type = debugType.value
   const query = debugSearch.value.trim().toLowerCase()
+  // The old cards are already in order when the entire incoming batch
+  // precedes the previous first card. Late arrivals use full reconciliation.
+  const { events } = debugging
+  const prepend = added && !languageChanged && !type && !query &&
+    events[added]?.card === debugList.firstElementChild && debugList.childElementCount === events.length - added
+  const limit = prepend ? added : events.length
   let index = 0
-  for (const event of debugging.events) {
+  for (let i = 0; i < limit; i++) {
+    const event = events[i]
     const selected = type === 'filtered' ? event.reason : !type || event.type === type
     if (languageChanged && event.card) {
       const old = event.card
@@ -1405,10 +1464,10 @@ function renderDebugEvents(relabel = false) {
     place(debugList, event.card, index++)
   }
   const empty = byId('debug-empty')
-  empty.hidden = index !== 0
-  empty.textContent = debugging.events.length ? pick('没有匹配的事件。', 'No matching events.') :
+  if (empty.hidden !== !!index) empty.hidden = !!index
+  if (!index) debugText('debug-empty', events.length ? pick('没有匹配的事件。', 'No matching events.') :
     pick('正在监听。请点击页面或发起请求。SDK 处理完事件后就会显示，无需等待批次上报。',
-      'Listening. Click or make a request. Events appear when the SDK finishes processing them, before the batch upload.')
+      'Listening. Click or make a request. Events appear when the SDK finishes processing them, before the batch upload.'))
   renderDebugStatus()
 }
 
@@ -1432,6 +1491,8 @@ function suspendDebug(session) {
 
 function stopDebug(reason, suspend = false) {
   const session = debugging
+  closeHealth()
+  if (session?.ready) byId('debug-intro').before(healthBox)
   debugging = undefined
   debugNotice = reason
   if (session?.ready) {
@@ -1466,6 +1527,7 @@ function appendDebug(session, batch) {
     const removed = session.events.splice(100)
     for (const event of removed) if (event.card?.isConnected) event.card.remove()
     session.lost += batch.lost + removed.length
+    if (healthPane && session === debugging) healthPane.notify(removed)
   }
 }
 
@@ -1478,7 +1540,7 @@ async function receiveDebug(session, clear = false) {
   if (session !== debugging) return
   if (!batch) return stopDebug('changed')
   if (batch.events.length) {
-    if (debugVisible()) renderDebugEvents()
+    if (debugVisible()) renderDebugEvents(false, batch.events.length)
     else session.dirty = true
     analysisPane?.notify()
   }
@@ -1523,7 +1585,9 @@ async function connectDebug(session, saved) {
     byId('debug-values').checked = saved.values
   }
   session.ready = true
+  byId('cloud-checks').after(healthBox)
   renderDebugEvents()
+  healthPane?.render()
   if (saved?.active && debugActive && !snapshot && byId('history').hidden) window.scrollTo(0, saved.scroll)
   session.pending = receiveDebug(session)
 }
@@ -1538,6 +1602,7 @@ byId('debug-clear').addEventListener('click', () => {
   debugging.events = []
   debugging.lost = 0
   debugging.receivedAt = undefined
+  healthPane?.render('reset')
   renderDebugEvents()
   debugging.pending = receiveDebug(debugging, true)
 })
@@ -1576,8 +1641,8 @@ async function openAnalysis() {
     analysisPane = createAnalysis(host, {
       message, element, icon, stepText, formatClockMs, formatDuration, feedback, downloadMarkdown,
       current: () => current, debug: () => debugging, documentId: () => lastRum?.documentId,
-      showRecall: () => switchMode(true), guanceRow, rumFields, rumRows,
-      target: ids => guanceTarget({ origin: current.origin, ids, key: current.origin + '/' + ids.appId })
+      showRecall: () => switchMode(true), consoleRow, rumFields, rumRows,
+      target: ids => consoleTarget({ origin: current.origin, ids, key: current.origin + '/' + ids.appId })
     })
     await analysisPane.load()
   } catch {
@@ -1925,8 +1990,10 @@ function render(state) {
     diagnostics.hidden = true
     if (reset || state.paused) diagnostics.open = false
     lastRum = undefined
+    healthBox.hidden = !!state.paused
+    healthPane?.render()
     byId('rum-result').replaceChildren()
-    refreshGuanceRows()
+    refreshConsoleRows()
     diagnosticText = ''
     void checkRum(true)
   } else if (newRum) void checkRum()
@@ -1968,7 +2035,7 @@ function render(state) {
   if (moved && !dialog.open) feedback('')
   if (reset) {
     if (dialog.open) dialog.close()
-    if (guanceDialog.open) guanceDialog.close()
+    if (consoleDialog.open) consoleDialog.close()
     feedback('')
     list.replaceChildren()
   }
@@ -2319,7 +2386,7 @@ function confirmAction(title, detail, submit, payload) {
   const disabling = payload.type === 'disable-origin' ? payload.targetOrigin :
     payload.type === 'set-site' && !payload.enabled ? current.origin : null
   if (disabling && Object.keys(guanceTargets).some(key => key.startsWith(disabling + '/'))) {
-    detail += pick('\n同时清除该站点的观测云跳转设置。', '\nThis also clears Guance link settings for this site.')
+    detail += pick('\n同时清除该站点的控制台跳转设置。', '\nThis also clears console link settings for this site.')
   }
   const note = byId('snapshot-note')
   const button = byId('confirm-action')
@@ -2481,7 +2548,7 @@ dialog.addEventListener('close', () => {
   byId('snapshot-note').value = ''
 })
 // On older Chromium, a click on the dialog padding also targets the dialog.
-for (const modal of [dialog, guanceDialog]) {
+for (const modal of [dialog, consoleDialog]) {
   if ('closedBy' in modal) continue
   const outside = event => {
     const box = modal.getBoundingClientRect()
@@ -2620,7 +2687,7 @@ chrome.storage.onChanged.addListener((changes, area) => {
   }
   if (area === 'local' && changes.guanceTargets) {
     guanceTargets = changes.guanceTargets.newValue ?? {}
-    refreshGuanceRows()
+    refreshConsoleRows()
     if (Object.keys(changes).length === 1) return
   }
   if (area === 'local' && changes.language) {

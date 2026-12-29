@@ -88,7 +88,7 @@ function queryFor(field, id) {
   return 'b64-' + btoa(filter).replaceAll('+', '-').replaceAll('/', '_').replace(/=+$/, '')
 }
 
-export function guanceLink(site, workspace, context, timestamp, target = 'session', traceId) {
+export function consoleLink(site, workspace, context, timestamp, target = 'session', traceId) {
   const origin = consoleOrigin(site)
   if (!origin) return
   const url = new URL(origin)

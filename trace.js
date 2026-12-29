@@ -34,13 +34,13 @@ export function findTrace(headers = [], source) {
   if (parent && parent[1] !== 'ff' && !(parent[1] === '00' && parent[5]) &&
       !/^0+$/.test(parent[2]) && !/^0+$/.test(parent[3])) {
     const flag = Boolean(parseInt(parent[4], 16) & 1)
-    // Guance's 64-bit mode sends both formats. Only associate them if equal.
+    // Some SDKs send both formats. Only associate them if equal.
     if (decimal64(gc) && BigInt('0x' + parent[2]) === BigInt(gc)) {
       return result('x-gc-trace-id', gc, 'W3C 64-bit', flag)
     }
     return result('traceparent', parent[2], 'W3C', flag)
   }
-  if (decimal64(gc)) return result('x-gc-trace-id', gc, 'Guance')
+  if (decimal64(gc)) return result('x-gc-trace-id', gc, 'X-GC-Trace-ID')
 
   const dd = fields.get('x-datadog-trace-id')
   if (decimal64(dd)) {
@@ -72,9 +72,12 @@ export function findTrace(headers = [], source) {
   }
 }
 
+// Older snapshots stored a provider name for this header.
+export const protocolLabel = name => name === 'Guance' ? 'X-GC-Trace-ID' : name
+
 // Compute on demand. Never convert opaque IDs or truncate a 128-bit trace.
 export function alternateTrace({ traceId, traceProtocol }) {
-  if (['W3C 64-bit', 'Guance', 'DDTrace'].includes(traceProtocol) && decimal64(traceId)) {
+  if (['W3C 64-bit', 'X-GC-Trace-ID', 'DDTrace'].includes(protocolLabel(traceProtocol)) && decimal64(traceId)) {
     return { base: 16, value: BigInt(traceId).toString(16).padStart(traceProtocol === 'W3C 64-bit' ? 32 : 16, '0') }
   }
   if ((['B3', 'Jaeger'].includes(traceProtocol) && /^[a-f\d]{1,16}$/i.test(traceId)) ||
@@ -93,7 +96,7 @@ export function mergeTrace(request, response) {
     return response
   }
   const preferSent = request.traceProtocol !== 'X-Trace-ID' &&
-    (response.traceProtocol === 'X-Trace-ID' || (dual && ['Guance', 'W3C'].includes(response.traceProtocol)))
+    (response.traceProtocol === 'X-Trace-ID' || (dual && ['X-GC-Trace-ID', 'W3C'].includes(protocolLabel(response.traceProtocol))))
   const sampled = response.traceSampled ?? request.traceSampled
   if (!preferSent && (response.traceProtocol !== request.traceProtocol || sampled === response.traceSampled)) return response
   return {

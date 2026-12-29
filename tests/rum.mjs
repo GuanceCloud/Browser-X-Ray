@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { consoleOrigin, diagnoseRum, guanceLink, rumIds, validWorkspace } from '../rum.js'
+import { consoleOrigin, diagnoseRum, consoleLink, rumIds, validWorkspace } from '../rum.js'
 
 const ids = { appId: 'my-app', sessionId: 'test:abc-123', viewId: 'detail' }
 const at = 1796898901234
@@ -16,10 +16,10 @@ test('captured RUM context retains only an exact public console, never an intake
   }
 })
 
-test('Guance links without a workspace go to the bare console home page', () => {
+test('Console links without a workspace go to the bare console home page', () => {
   for (const workspace of ['', undefined, null, '  ', 'bad&id=other']) {
     for (const type of ['session', 'resource', 'error', 'action', 'view', 'long_task', 'replay']) {
-      assert.equal(guanceLink(consoleSite, workspace, ids, at, type), consoleSite + '/')
+      assert.equal(consoleLink(consoleSite, workspace, ids, at, type), consoleSite + '/')
     }
   }
   for (const value of ['wksp_', 'wksp_foo&token=123', 'https://site.test', 'myworkspace', 'wksp_123 456']) {
@@ -27,10 +27,10 @@ test('Guance links without a workspace go to the bare console home page', () => 
   }
 })
 
-test('Guance viewer targets use the captured context and never manufacture a resource or error ID', () => {
+test('Console viewer targets use the captured context and never manufacture a resource or error ID', () => {
   const captured = { ...ids, viewId: 'v:123', actionId: 'a:456', url: 'https://PRIVATE', token: 'SECRET' }
   for (const type of ['resource', 'error', 'action', 'view', 'long_task']) {
-    const url = new URL(guanceLink(consoleSite, 'wksp_123', captured, at, type))
+    const url = new URL(consoleLink(consoleSite, 'wksp_123', captured, at, type))
     assert.equal(url.pathname, '/rum/viewer')
     const params = url.searchParams
     assert.equal(params.get('viewer_source'), type)
@@ -41,12 +41,12 @@ test('Guance viewer targets use the captured context and never manufacture a res
       type === 'action' ? 'action_id:a\\:456' : 'view_id:v\\:123')
     assert.doesNotMatch(url.href, /__docid|PRIVATE|SECRET|token|url/)
   }
-  assert.equal(guanceLink(consoleSite, 'wksp_123', ids, at, 'action'), undefined)
-  assert.equal(guanceLink(consoleSite, 'wksp_123', ids, at, 'arbitrary'), undefined)
+  assert.equal(consoleLink(consoleSite, 'wksp_123', ids, at, 'action'), undefined)
+  assert.equal(consoleLink(consoleSite, 'wksp_123', ids, at, 'arbitrary'), undefined)
 })
 
-test('Guance replay seeks ten seconds before the event and only includes replay scope', () => {
-  const replay = timestamp => new URL(guanceLink(consoleSite, 'wksp_123', { ...ids, actionId: 'private-action' }, timestamp, 'replay'))
+test('Console replay seeks ten seconds before the event and only includes replay scope', () => {
+  const replay = timestamp => new URL(consoleLink(consoleSite, 'wksp_123', { ...ids, actionId: 'private-action' }, timestamp, 'replay'))
   assert.equal(replay(at).pathname, '/rum/sessionReplay')
   assert.deepEqual(Object.fromEntries(replay(at).searchParams), {
     w: 'wksp_123', workspaceUUID: 'wksp_123', app_id: ids.appId, view_id: ids.viewId,
@@ -62,12 +62,12 @@ test('manual console addresses must be explicit HTTPS origins before URL normali
   for (const site of ['https://abc:password@site.test', 'https://site.test/rum/viewer', 'https://site.test/?token=x',
     'https://site.test/#/any', 'http://site.test', 'data:text/plain,hi', 'javascript:void(0)', null,
     'https:site.test', 'https://@site.test', 'https://site.test/path/..', 'https://\\site.test']) {
-    assert.equal(guanceLink(site, 'wksp_abc', ids, at), undefined, String(site))
+    assert.equal(consoleLink(site, 'wksp_abc', ids, at), undefined, String(site))
   }
 })
 
-test('Guance session filter uses the event time and escapes search syntax, omitting unrelated fields', () => {
-  const url = new URL(guanceLink(consoleSite, 'wksp_123', { ...ids, token: 'PRIVATE' }, at))
+test('Console session filter uses the event time and escapes search syntax, omitting unrelated fields', () => {
+  const url = new URL(consoleLink(consoleSite, 'wksp_123', { ...ids, token: 'PRIVATE' }, at))
   assert.equal(url.origin, consoleSite)
   assert.equal(url.pathname, '/rum/viewer')
   const params = url.searchParams

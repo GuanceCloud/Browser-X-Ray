@@ -9,7 +9,7 @@ const traceId = '47af583f9e2f4a1bba1fbc8051537c69'
 const sdk = process.env.XRAY_RUM_SDK && readFileSync(process.env.XRAY_RUM_SDK)
 const rumDemo = sdk ? `<section class="rum">
   <strong>Web RUM 联调</strong> · 仅本机接收
-  <p>在侧栏选择「RUM 调试」并开始调试，再操作下方的订单示例。这里只验证本地事件，不写入观测云。</p>
+  <p>在侧栏选择「RUM 调试」并开始调试，再操作下方的订单示例。这里只验证本地事件，不发送到云端。</p>
   <button id="action">自定义操作</button>
   <button id="filtered">触发 beforeSend 过滤</button>
   <button id="long">模拟长任务</button>
@@ -56,8 +56,8 @@ ${sdk ? '' : '<p>在扩展侧栏启用本站采集，关闭侧栏，然后点击
   <p>开启操作轨迹后，试着选择时间、输入任意测试文字，再点击保存订单。此处的内容不会提交。</p>
 </details>
 <p>先开启「请求回溯」和操作轨迹，再点击查询，查看同一次操作发出的两个成功请求。</p>
-<p><button id="lookup" data-guance-action-name="查询订单">查询订单</button> <output id="lookup-result"></output></p>
-<button id="save" data-guance-action-name="保存订单">保存订单（HTTP 500）</button>
+<p><button id="lookup" data-action-name="查询订单">查询订单</button> <output id="lookup-result"></output></p>
+<button id="save" data-action-name="保存订单">保存订单（HTTP 500）</button>
 <button id="validate">校验订单（XHR 422）</button>
 <button id="error">触发独立 JS 异常</button>
 <button id="slow">发起慢请求（3.2 秒）</button>

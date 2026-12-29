@@ -1,20 +1,20 @@
-# 观测云授权与单条 RUM 事件核验
+# 控制台授权与单条 RUM 事件核验
 
-[使用手册](../README.md#在侧栏核验单条事件) · [进度与路线图](roadmap.md) · [English](guance-connection.en.md)
+[使用手册](../README.md#在侧栏核验单条事件) · [进度与路线图](roadmap.md) · [English](cloud-connection.en.md)
 
-**2026-12-28 更新。** 普通版 v0.10.2 支持本地安装检测、排障分析、实时调试和观测云跳转。「连接观测云」和云端事件核验仅对登记测试包开放。已支持实时调试的 Browser SDK 无需增加配置。
+**2026-12-29 更新。** 普通版 v0.10.3 支持本地安装检测、接入健康检查、排障分析、实时调试和控制台跳转。「连接控制台」和云端事件核验仅对登记测试包开放。已支持实时调试的 Browser SDK 无需增加配置。
 
 ## 从控制台打开调试指引
 
 在已配置「浏览器调试」入口的 Web RUM 页面，打开指南时，普通版和登记版都可以在本地回应安装检查。识别成功后，指南从「设置跳转空间」开始。检查只返回是否可用，不传递账号、应用或空间信息，不开启采集，也不授予云端核验权限。
 
-安装后切回指南即可复查。如果仍看到下载按钮，请确认已加载支持检测的新版插件、允许它访问控制台，并刷新页面。支持范围包括内置的观测云控制台、登记版配置的控制台、Testing 和本机开发环境。
+安装后切回指南即可复查。如果仍看到下载按钮，请确认已加载支持检测的新版插件、允许它访问控制台，并刷新页面。支持范围包括内置识别的控制台、登记版配置的控制台和本机开发环境。
 
 ## 在业务网站上使用
 
 1. 启用本站采集，选择 **RUM 调试 → 开始调试**。在业务页执行一次操作。插件根据浏览器可见的上报来源识别站点。业务网站、上报地址和控制台可以位于不同域名。
-2. 点 **连接观测云**，在观测云登录并选择工作空间。首屏最多显示 100 个空间，点 **加载更多** 才请求下一页。翻页失败时可重试，已选空间会保留。即使多个空间有同名 App ID，也需要你明确选择。核对站点、成员账号、Web 应用和 App ID，点 **允许 15 分钟**。拒绝不会创建连接。
-3. 看到 **已连接观测云**、空间、应用和到期时间后，可以关闭所有观测云页面。保留业务页和侧栏。连接不会修改默认工作空间或手填的跳转设置。
+2. 点 **连接控制台**，在控制台登录并选择工作空间。首屏最多显示 100 个空间，点 **加载更多** 才请求下一页。翻页失败时可重试，已选空间会保留。即使多个空间有同名 App ID，也需要你明确选择。核对站点、成员账号、Web 应用和 App ID，点 **允许 15 分钟**。拒绝不会创建连接。
+3. 看到 **已连接控制台**、空间、应用和到期时间后，可以关闭所有控制台页面。保留业务页和侧栏。连接不会修改默认工作空间或手填的跳转设置。
 4. 展开一条事件，点 **核验入库**。每次只核验一条，插件不会批量检查历史事件。命中后点 **查看原始事件** 可在授权空间打开该事件的查询。原有跳转按钮仍使用手填设置。
 5. 点 **切换** 可重新授权，成功后清除旧结果。切换过程中旧授权到期，新授权仍可继续。取消切换后，只有仍有效的旧授权可以继续使用。点 **断开** 会停止核验并尝试清除本机连接，再请求服务端撤销。若提示 **本机已断开**，服务端授权最迟在到期时失效。若提示 **未能确认本机已断开**，核验已暂停，请点 **重试断开**。
 
@@ -34,22 +34,38 @@
 
 ## 站点管理员如何联调
 
+本地排查可在普通网站直接使用。以下步骤仅供支持 RUM 事件核验接口的站点使用。授权回调只接受 `/browser-xray` 路径，与站点品牌无关。插件、控制台和后端必须登记完全相同的回调地址。
+
 无需上架 Chrome 应用商店。步骤由站点管理员完成，使用者只需加载同一份登记版 ZIP 解压后的目录。
 
-1. 为团队分发未打包的扩展时，沿用[登记示例](guance-registration.example.json)中的 `clientId` 和 `redirectUri`。`xray_chrome` 是约定的客户端名。构建脚本仅在回调匹配时将[固定公钥](../scripts/unpacked-public-key.txt)写入登记版的 [manifest.key](https://developer.chrome.com/docs/extensions/reference/manifest/key)，因此解压目录不影响 ID。普通版不加公钥和云端权限。公钥只用于稳定 ID，每次连接仍需用户授权。
-2. 在本站后端添加下面两项配置。已有站点的控制台和 API 地址必须是 HTTPS。后端复用本站默认品牌的控制台地址与 `frontApiServerUrlPrefixFormat`，后者为空时只采用同品牌、同站点且控制台匹配的 `AllSiteCfgSet` 端点。地址不可用时云端功能保持关闭。已有显式 `issuer`、`consoleOrigin` 和 `epoch` 等设置仍然有效。
+1. 为团队分发未打包的扩展时，沿用[登记示例](cloud-registration.example.json)中的 `clientId` 和 `redirectUri`。`xray_chrome` 是约定的客户端名。构建脚本仅在回调匹配时将[固定公钥](../scripts/unpacked-public-key.txt)写入登记版的 [manifest.key](https://developer.chrome.com/docs/extensions/reference/manifest/key)，因此解压目录不影响 ID。普通版不加公钥和云端权限。公钥只用于稳定 ID，每次连接仍需用户授权。
+2. **后端 `browserXray` 选填，默认关闭。** 不使用云端核验时可省略整项。要启用核验，请在后端 Front 服务的顶层合并以下配置。
 
 ```yaml
 browserXray:
   enabled: true
   clients:
-    xray_chrome: https://napckkknfddifhfogahkgngpdjgaggkd.chromiumapp.org/guance
+    xray_chrome: https://napckkknfddifhfogahkgngpdjgaggkd.chromiumapp.org/browser-xray
 ```
 
-仅当本站缺少外部 API 地址时才需要补充配置。例如 CN3 的控制台地址已配置正确，但共用 API 地址为空，站点表也没有 CN3。确认实际 API 域名后，可在上述 `browserXray` 下增加 `issuer: https://cn3-console-api.guance.com/api/v1/browser_xray`，与 `enabled` 同级，无需修改共用站点配置。
+`consoleOrigin` 和 `issuer` **均为选填**。本站地址与登记包一致时，两项都省略。若只有一项不匹配，只在 `browserXray` 下填这一项。不要留空键，空值会使云端核验停用。
 
-3. 控制台 `DEPLOYCONFIG.browserXrayClients` 使用与 `clients` 相同的键值映射，或将 JSON 字符串设置到 `VUE_APP_BROWSER_XRAY_CLIENTS`。控制台当前 API 必须对应上述发行方。确认页路径为 `/browser-xray/authorize`。部署时关闭该页的回放、请求内容日志和嵌入，设置 `Referrer-Policy: no-referrer` 和 `Content-Security-Policy: frame-ancestors 'none'`。
-4. 复制[登记示例](guance-registration.example.json)为仓库根目录的 `registrations.json`。`siteId` 必须等于后端 `currentEnvRegionInfo`，`clientId`、`redirectUri` 和端点必须与上述两端完全一致。`api`、`console`、`intakes` 只填 HTTPS 来源。不要填写上报 Token、API Key、登录信息或客户数据。
+- `consoleOrigin` 默认取本站默认品牌的控制台地址。覆盖时填写 HTTPS 来源，例如 `https://console.region.example`。
+- `issuer` 默认使用 `frontApiServerUrlPrefixFormat` 的 API 来源拼接 `/api/v1/browser_xray`。仅当前缀为空时，后端才会查找 `AllSiteCfgSet` 中同品牌、同站点且控制台匹配的 `endpoint.console_api`。若前缀是 HTTP，后端不会自动切换到 HTTPS。此时可单独填写 `issuer: https://api.region.example/api/v1/browser_xray`，域名替换为登记包中的 HTTPS API 域名。
+
+3. **前端 `browserXrayClients` 选填。** 默认无登记，控制台隐藏「浏览器调试」入口。要显示入口并支持授权，将以下字段合并到 `window.DEPLOYCONFIG`。客户端名和回调地址须与后端一致，无需设置构建变量。
+
+```json
+{
+  "browserXrayClients": {
+    "xray_chrome": "https://napckkknfddifhfogahkgngpdjgaggkd.chromiumapp.org/browser-xray"
+  }
+}
+```
+
+确认页路径为 `/browser-xray/authorize`。部署时关闭该页的回放、请求内容日志和嵌入，设置 `Referrer-Policy: no-referrer` 和 `Content-Security-Policy: frame-ancestors 'none'`。
+
+4. 复制[登记示例](cloud-registration.example.json)为仓库根目录的 `registrations.json`。`siteId` 必须等于后端 `currentEnvRegionInfo`，`clientId`、`redirectUri` 和端点必须与上述两端完全一致。`api`、`console`、`intakes` 只填 HTTPS 来源。不要填写上报 Token、API Key、登录信息或客户数据。
 5. 在插件根目录用 Node.js 24 打包。`dist/Browser-X-Ray-cloud.zip` 及校验文件独立生成。普通 `./scripts/package.sh` 仍生成 `Browser-X-Ray.zip`。只有登记包申请 `identity` 和 `offscreen`。确认实际安装目录和回调一致。
 
 ```sh
@@ -57,7 +73,7 @@ browserXray:
 ```
 
 6. 打开 `chrome://extensions`，启用开发者模式，选择「加载已解压的扩展程序」，选中登记版中直接包含 `manifest.json` 的目录。核对 ID 为 `napckkknfddifhfogahkgngpdjgaggkd`。新 ID 会使用独立存储，保留旧目录即可保留旧记录。避免在同一站点同时启用两份扩展。
-7. 使用其他发行版时，按各自的 [`getRedirectURL('guance')`](https://developer.chrome.com/docs/extensions/reference/api/identity#method-getRedirectURL) 登记完整回调，不要混用多个 ID。没有固定公钥时，移动目录可能改变 ID。回调不匹配会关闭云端入口。
+7. 使用其他发行版时，按各自的 [`getRedirectURL('browser-xray')`](https://developer.chrome.com/docs/extensions/reference/api/identity#method-getRedirectURL) 登记完整回调，不要混用多个 ID。没有固定公钥时，移动目录可能改变 ID。回调不匹配会关闭云端入口。
 
 ## 数据边界与接口
 

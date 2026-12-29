@@ -146,6 +146,15 @@
         </label>
       </section>
       <section id="rum-debug" role="tabpanel" aria-labelledby="rum-debug-tab" hidden>
+        <details id="rum-health">
+          <summary>
+            <svg class="icon" aria-hidden="true"><use href="icons/ui.svg#activity"/></svg>
+            接入健康检查
+            <span>排查数据缺失</span>
+            <svg class="icon" aria-hidden="true"><use href="icons/ui.svg#chevron-right"/></svg>
+          </summary>
+          <div id="health-result"></div>
+        </details>
         <div id="debug-intro">
           <h2>实时查看 SDK 事件</h2>
           <p class="hint">查看开启后的页面、操作、资源、错误和长任务，区分已采集和被过滤的事件。</p>
@@ -183,6 +192,7 @@
             <input type="search" id="debug-search" placeholder="搜索名称、属性或 ID…" aria-label="搜索调试事件" maxlength="128" autocomplete="off">
           </div>
           <p id="debug-empty" class="hint" role="status"></p>
+          <template id="debug-chevron"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg></template>
           <div id="debug-events"></div>
         </div>
       </section>
@@ -263,21 +273,21 @@
         <div id="events" role="tabpanel" aria-labelledby="incidents-tab"></div>
         <div id="recall-events" role="tabpanel" aria-labelledby="recall-tab" hidden><ol></ol></div>
       </section>
-      <dialog closedby="any" id="guance-dialog" aria-labelledby="guance-title" aria-describedby="guance-scope">
-        <form id="guance-form" autocomplete="off" novalidate>
-          <h2 id="guance-title">观测云跳转设置</h2>
-          <p class="hint" id="guance-scope"></p>
-          <label for="guance-site">观测云控制台地址</label>
-          <input type="url" id="guance-site" list="guance-sites" placeholder="https://console.guance.com" spellcheck="false" required aria-describedby="guance-detection">
-          <datalist id="guance-sites"></datalist>
-          <p class="hint" id="guance-detection"></p>
-          <label for="guance-workspace">工作空间 ID（选填）</label>
-          <input id="guance-workspace" placeholder="wksp_…" spellcheck="false" aria-describedby="guance-hint">
-          <p class="hint" id="guance-hint">留空只打开站点首页。填写后可按记录查询 Web RUM 或查看已有回放，链接会包含空间、应用、相关 ID 和时间。</p>
-          <p id="guance-error" role="alert"></p>
+      <dialog closedby="any" id="console-dialog" aria-labelledby="console-title" aria-describedby="console-scope">
+        <form id="console-form" autocomplete="off" novalidate>
+          <h2 id="console-title">控制台跳转设置</h2>
+          <p class="hint" id="console-scope"></p>
+          <label for="console-site">控制台地址</label>
+          <input type="url" id="console-site" list="console-sites" placeholder="https://console.example.com" spellcheck="false" required aria-describedby="console-detection">
+          <datalist id="console-sites"></datalist>
+          <p class="hint" id="console-detection"></p>
+          <label for="console-workspace">工作空间 ID（选填）</label>
+          <input id="console-workspace" placeholder="wksp_…" spellcheck="false" aria-describedby="console-hint">
+          <p class="hint" id="console-hint">留空只打开站点首页。填写后可按记录查询 Web RUM 或查看已有回放，链接会包含空间、应用、相关 ID 和时间。</p>
+          <p id="console-error" role="alert"></p>
           <div class="actions">
-            <button id="reset-guance" type="button">清除设置</button>
-            <button id="cancel-guance" type="button" class="outline">取消</button>
+            <button id="reset-console" type="button">清除设置</button>
+            <button id="cancel-console" type="button" class="outline">取消</button>
             <button type="submit" class="primary">保存</button>
           </div>
         </form>

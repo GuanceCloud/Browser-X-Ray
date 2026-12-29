@@ -3,7 +3,7 @@ import test from 'node:test'
 import { analyze, checkBusiness } from '../analysis.js'
 import { linksFor, report } from '../analysis-report.js'
 import { pageVitals, summarizeVitals } from '../vitals.js'
-import { guanceLink } from '../rum.js'
+import { consoleLink } from '../rum.js'
 
 
 const origin = 'https://shop.test'
@@ -173,21 +173,21 @@ test('one overlapping task is labeled as a timing match without attaching an ID 
 })
 
 test('links only include a configured workspace, supported identifiers and bounded query windows', () => {
-  const logs = new URL(guanceLink(site, workspace, ids, time, 'logs', 'trace-123'))
+  const logs = new URL(consoleLink(site, workspace, ids, time, 'logs', 'trace-123'))
   assert.equal(logs.pathname, '/logIndi/log/all')
   assert.equal(logs.searchParams.get('classic'), 'logging')
   assert.equal(logs.searchParams.get('w'), workspace)
   assert.equal(logs.searchParams.get('time'), [time - 300000, time + 300000].join(','))
   assert.equal(Buffer.from(logs.searchParams.get('query').slice(4), 'base64url').toString(), 'trace_id:trace-123')
   const error = { ...ids, errorId: 'event-id' }
-  const center = new URL(guanceLink(site, workspace, error, time, 'error_center'))
+  const center = new URL(consoleLink(site, workspace, error, time, 'error_center'))
   assert.equal(center.pathname, '/error/list')
   assert.equal(center.searchParams.get('source'), 'rum')
   assert.ok(!center.href.includes('event-id') && !center.searchParams.has('uuid'))
-  assert.equal(new URL(guanceLink(site, workspace, ids, time, 'sourcemap')).pathname, '/rum/sourcemap/shop')
-  assert.equal(guanceLink(site, workspace, ids, time, 'logs', 'x&bad=true'), undefined)
+  assert.equal(new URL(consoleLink(site, workspace, ids, time, 'sourcemap')).pathname, '/rum/sourcemap/shop')
+  assert.equal(consoleLink(site, workspace, ids, time, 'logs', 'x&bad=true'), undefined)
   for (const type of ['logs', 'sourcemap', 'error_center']) {
-    assert.equal(guanceLink(site, '', ids, time, type, 'x'), site + '/')
+    assert.equal(consoleLink(site, '', ids, time, type, 'x'), site + '/')
   }
   assert.deepEqual(linksFor({ ids, at: time, kind: 'error' }, () => ({ site })), [])
 })

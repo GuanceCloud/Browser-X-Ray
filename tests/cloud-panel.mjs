@@ -71,7 +71,7 @@ async function mounted(t, ...replies) {
   const button = () => box.children[0].children.at(-1)
   assert.equal(button().textContent, '断开')
   assert.equal(row.hidden, false)
-  return { actions, button, row, box, debug, ids, add, update, notify, site,
+  return { actions, button, row, box, debug, ids, add, update, notify, site, panel,
     notice: () => box.children.find(n => n.className === 'cloud-alert')?.textContent }
 }
 
@@ -87,7 +87,7 @@ test('lost disconnect reply and unavailable status pause checks until a confirme
   assert.equal(p.button().textContent, '重试断开')
   assert.equal(p.row.hidden, true)
   await p.button().click()
-  assert.equal(p.button().textContent, '连接观测云')
+  assert.equal(p.button().textContent, '连接控制台')
   assert.equal(p.notice(), undefined)
   assert.deepEqual(p.actions, [['status', undefined], ['disconnect', 'first'], ['status', 'first'], ['disconnect', 'first']])
 })
@@ -101,7 +101,7 @@ test('failed local deletion leaves a retry and does not offer event checks', asy
 
 test('lost reply only confirms local disconnection after a successful empty status', async t => {
   const p = await connected(t, null, {})
-  assert.equal(p.button().textContent, '连接观测云')
+  assert.equal(p.button().textContent, '连接控制台')
   assert.match(p.notice(), /本机已断开.*到期/)
 })
 
@@ -221,7 +221,7 @@ test('canceling a switch restores only a still-valid grant', async t => {
   reply({ error: 'cancelled' })
   await switching
   assert.equal(p.row.hidden, true)
-  assert.equal(p.button().textContent, '连接观测云')
+  assert.equal(p.button().textContent, '连接控制台')
 })
 
 test('late switch cancellation cannot restore an expired grant before its timer runs', async t => {
@@ -232,5 +232,78 @@ test('late switch cancellation cannot restore an expired grant before its timer 
   reply({ error: 'cancelled' })
   await switching
   assert.equal(p.row.hidden, true)
-  assert.equal(p.button().textContent, '连接观测云')
+  assert.equal(p.button().textContent, '连接控制台')
+})
+
+test('a health sample and its card use the same foreground check, link, retry and stop action', async t => {
+  const p = await mounted(t, { status: 'not_found_yet' }, { status: 'found', checkedAtMs: Date.now() })
+  const sample = p.debug.events[0]
+  const inspect = () => p.panel.checkFor(sample)
+  const original = inspect()
+  assert.equal(inspect().result, undefined)
+  assert.equal(p.actions.length, 1)
+  original.toggle()
+  await setImmediate()
+  assert.equal(inspect().result.status, 'not_found_yet')
+  assert.equal(p.row.children.at(-1).textContent, '停止核验')
+  const stop = inspect().toggle
+  p.row.children.at(-1).click()
+  t.mock.timers.tick(15001)
+  await setImmediate()
+  assert.equal(p.actions.length, 2)
+  p.row.children.at(-1).click()
+  stop()
+  await setImmediate()
+  assert.equal(inspect().result.status, 'found')
+  assert.equal(inspect().href, p.row.children[1].href)
+  assert.equal(inspect().toggle, undefined)
+  original.toggle()
+  assert.equal(p.actions.length, 3)
+})
+
+test('sample controls cannot reuse an evicted event, a previous grant or an elapsed grant', async t => {
+  const p = await mounted(t, { info: { ...info, id: 'replacement', workspace: 'wksp_b' } })
+  const sample = p.debug.events[0]
+  const stale = p.panel.checkFor(sample)
+  p.debug.events.length = 0
+  stale.toggle()
+  assert.equal(p.actions.length, 1)
+  p.debug.events.push(sample)
+  await p.box.children[0].children[1].click()
+  stale.toggle()
+  assert.equal(p.actions.length, 2)
+  p.panel.update(p.debug, { ids: p.ids, console: p.site, documentId: 'doc' }, 'wksp_a')
+  const summary = p.panel.connection()
+  assert.equal(summary.workspaceDiffers, true)
+  assert.equal(summary.connected, true)
+  assert.doesNotMatch(JSON.stringify(summary), /wksp_|replacement/)
+  const expired = p.panel.checkFor(sample)
+  t.mock.timers.setTime(info.expiresAtMs + 1)
+  expired.toggle()
+  assert.equal(p.panel.connection().connected, false)
+  assert.equal(p.panel.checkFor(sample), undefined)
+  assert.equal(p.actions.length, 2)
+  p.panel.clear()
+  assert.equal(p.panel.connection(), undefined)
+})
+
+test('health checks obey the card cooldown and expose no action after access expires', async t => {
+  const p = await mounted(t, { status: 'rate_limited', retryAfter: 10 }, { error: 'invalid_token' })
+  const sample = () => p.panel.checkFor(p.debug.events[0])
+  sample().toggle()
+  await setImmediate()
+  assert.equal(sample().checking, true)
+  assert.equal(sample().result.status, 'rate_limited')
+  sample().toggle()
+  assert.equal(sample().disabled, true)
+  sample().toggle()
+  assert.equal(p.actions.length, 2)
+  t.mock.timers.tick(10010)
+  assert.equal(sample().disabled, false)
+  sample().toggle()
+  await setImmediate()
+  assert.equal(sample(), undefined)
+  assert.equal(p.row.hidden, true)
+  assert.equal(p.panel.connection().notice, 'invalid_token')
+  assert.equal(p.actions.length, 3)
 })
